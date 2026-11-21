@@ -9,6 +9,32 @@ import numpy as np
 
 from ml.types import TrackOutput, FrameTrackingResult
 
+# Standard COCO class names for multi-class tracking (surveillance, traffic, pedestrians, and objects)
+COCO_CLASSES: Dict[int, str] = {
+    0: "person",
+    1: "bicycle",
+    2: "car",
+    3: "motorcycle",
+    4: "airplane",
+    5: "bus",
+    6: "train",
+    7: "truck",
+    8: "boat",
+    9: "traffic light",
+    15: "cat",
+    16: "dog",
+    17: "horse",
+    24: "backpack",
+    25: "umbrella",
+    26: "handbag",
+    28: "suitcase",
+    56: "chair",
+    57: "couch",
+    62: "tv",
+    63: "laptop",
+    67: "cell phone",
+}
+
 
 def get_color_for_id(track_id: int) -> Tuple[int, int, int]:
     """Generate a distinct, consistent BGR color for a given track ID using golden ratio coloring."""
@@ -52,11 +78,12 @@ def draw_tracks_on_frame(
         # Draw bounding box
         cv2.rectangle(annotated, (x1, y1), (x2, y2), color, line_thickness)
 
-        # Prepare label string
+        # Prepare multi-class label string
+        cname = COCO_CLASSES.get(trk.class_id, "object").upper()
         if show_confidence:
-            label = f"ID:{trk.track_id} ({trk.confidence:.2f})"
+            label = f"#{trk.track_id} {cname} {int(trk.confidence * 100)}%"
         else:
-            label = f"ID:{trk.track_id}"
+            label = f"#{trk.track_id} {cname}"
 
         # Draw filled text background box for high readability
         (text_w, text_h), baseline = cv2.getTextSize(
@@ -91,9 +118,9 @@ def draw_tracks_on_frame(
 
 
 def export_mot_results(results: List[FrameTrackingResult], output_path: str) -> None:
-    """Save tracking results to disk in MOT Challenge format.
+    """Save tracking results to disk in MOT Challenge format with class_id.
     
-    Format: frame_id, track_id, bb_left, bb_top, bb_width, bb_height, conf, -1, -1, -1
+    Format: frame_id, track_id, bb_left, bb_top, bb_width, bb_height, conf, class_id, -1, -1
     (1-indexed frame numbers)
     """
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
@@ -102,6 +129,6 @@ def export_mot_results(results: List[FrameTrackingResult], output_path: str) -> 
             frame_idx = res.frame_idx
             for trk in res.tracks:
                 left, top, width, height = trk.bbox.to_tlwh()
-                # MOT format: frame, id, bb_left (x), bb_top (y), bb_width, bb_height, conf, -1, -1, -1
-                line = f"{frame_idx},{trk.track_id},{left:.2f},{top:.2f},{width:.2f},{height:.2f},{trk.confidence:.4f},-1,-1,-1\n"
+                # MOT format: frame, id, bb_left (x), bb_top (y), bb_width, bb_height, conf, class_id, -1, -1
+                line = f"{frame_idx},{trk.track_id},{left:.2f},{top:.2f},{width:.2f},{height:.2f},{trk.confidence:.4f},{trk.class_id},-1,-1\n"
                 f.write(line)

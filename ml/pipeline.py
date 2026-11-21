@@ -4,7 +4,9 @@ Coordinates Video Reading -> Detection -> DeepSORT Tracking -> Annotation -> Fil
 Pure Python module with zero dependencies on FastAPI, Redis, or PostgreSQL.
 """
 
-from typing import Callable, Optional
+from __future__ import annotations
+
+from typing import Callable, List, Optional
 import time
 
 from ml.detectors.base import BaseDetector
@@ -24,6 +26,7 @@ class TrackingPipeline:
         tracker: Optional[DeepSortTracker] = None,
         detector_weights: str = "yolov8m.pt",
         conf_threshold: float = 0.5,
+        target_classes: Optional[List[int]] = None,
         reid_weights: Optional[str] = None,
         device: Optional[str] = None,
     ):
@@ -33,6 +36,7 @@ class TrackingPipeline:
             tracker: Custom DeepSORT tracker instance. Defaults to DeepSortTracker if None.
             detector_weights: YOLO model weight file path if default detector used.
             conf_threshold: Object detection confidence threshold.
+            target_classes: Class IDs to detect (e.g. [0] for person, [0, 1, 2, 3, 5, 7] for surveillance).
             reid_weights: PyTorch model weight file path for Re-ID feature extractor.
             device: 'cuda', 'cpu', or auto.
         """
@@ -40,6 +44,7 @@ class TrackingPipeline:
             self.detector = YOLOv8Detector(
                 model_path=detector_weights,
                 conf_threshold=conf_threshold,
+                target_classes=target_classes,
                 device=device,
             )
         else:
