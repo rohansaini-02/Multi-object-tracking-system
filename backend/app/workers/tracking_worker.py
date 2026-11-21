@@ -67,8 +67,10 @@ def _run_pipeline(payload: Dict[str, Any]) -> Dict[str, Any]:
         if os.path.exists(resolved):
             reid_weights = resolved
 
+    target_classes = payload.get("target_classes")
     pipeline = TrackingPipeline(
         conf_threshold=float(payload.get("conf_threshold", 0.5)),
+        target_classes=target_classes,
         reid_weights=reid_weights,
     )
 

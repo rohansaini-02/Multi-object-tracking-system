@@ -13,6 +13,8 @@ class JobCreateRequest(BaseModel):
     max_cosine_distance: float = 0.20
     max_age: int = 30
     n_init: int = 1
+    reid_weights: Optional[str] = None
+    target_classes: Optional[List[int]] = None
 
 
 class JobResponse(BaseModel):
@@ -46,6 +48,8 @@ class TrackDetail(BaseModel):
     avg_confidence: float
     first_frame: int
     last_frame: int
+    class_id: int = 0
+    class_name: str = "person"
 
 
 class JobResultsResponse(BaseModel):
