@@ -2,8 +2,12 @@
 YOLOv8 Object Detector Implementation using Ultralytics.
 """
 
+import os
 from typing import List, Optional
 import numpy as np
+
+# Ensure Ultralytics config is stored within the project workspace to prevent permission issues
+os.environ.setdefault("YOLO_CONFIG_DIR", os.path.abspath(".ultralytics"))
 
 from ml.detectors.base import BaseDetector
 from ml.types import BoundingBox, Detection

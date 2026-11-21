@@ -67,7 +67,12 @@ def iou_cost_matrix(
 
     for i, trk_idx in enumerate(track_indices):
         trk_bbox = tracks[trk_idx].to_tlwh_bbox()
+        trk_cls = getattr(tracks[trk_idx], "class_id", None)
         for j, det_idx in enumerate(detection_indices):
+            det_cls = getattr(detections[det_idx], "class_id", None)
+            if trk_cls is not None and det_cls is not None and trk_cls != det_cls:
+                cost_matrix[i, j] = 1.0
+                continue
             det_bbox = detections[det_idx].bbox
             iou_score = iou(trk_bbox, det_bbox)
             cost_matrix[i, j] = 1.0 - iou_score
@@ -126,9 +131,16 @@ def cosine_distance_matrix(
             cost_matrix[i, :] = 1.0
             continue
 
+        trk_cls = getattr(tracks[trk_idx], "class_id", None)
         gallery_mat = np.array(valid_gallery, dtype=np.float32)
 
         for j, det_feat in enumerate(det_feat_list):
+            det_idx = detection_indices[j]
+            det_cls = getattr(detections[det_idx], "class_id", None)
+            if trk_cls is not None and det_cls is not None and trk_cls != det_cls:
+                cost_matrix[i, j] = 2.0
+                continue
+
             if det_feat is None or det_feat.shape != gallery_mat.shape[1:]:
                 cost_matrix[i, j] = 1.0
                 continue

@@ -49,15 +49,14 @@ class Track:
         self.hits = 1
         self.age = 1
         self.time_since_update = 0
-        self.state = TrackState.TENTATIVE
-        self.features: List[np.ndarray] = []
-        if feature is not None:
-            self.features.append(feature)
-
         self._n_init = n_init
         self._max_age = max_age
         self._max_tentative_age = max_tentative_age
         self.class_id = class_id
+        self.state = TrackState.TENTATIVE
+        self.features: List[np.ndarray] = []
+        if feature is not None:
+            self.features.append(feature)
         self.confidence = confidence
 
     def predict(self, kf: KalmanFilter) -> None:
@@ -77,6 +76,8 @@ class Track:
         
         if detection.feature is not None:
             self.features.append(detection.feature)
+            if len(self.features) > 100:
+                self.features.pop(0)
 
         self.hits += 1
         self.time_since_update = 0
@@ -126,6 +127,7 @@ class DeepSortTracker:
         device: Optional[str] = None,
         max_iou_distance: float = DEFAULT_MAX_IOU_DISTANCE,
         max_tentative_age: int = DEFAULT_MAX_TENTATIVE_AGE,
+        reid_extractor: Optional[ReidFeatureExtractor] = None,
     ):
         self.max_cosine_distance = max_cosine_distance
         self.nn_budget = nn_budget
@@ -135,8 +137,10 @@ class DeepSortTracker:
         self.max_tentative_age = max_tentative_age
 
         self.kf = KalmanFilter()
-        self.reid_extractor = ReidFeatureExtractor(
-            model_path=reid_model_path, device=device
+        self.reid_extractor = (
+            reid_extractor
+            if reid_extractor is not None
+            else ReidFeatureExtractor(model_path=reid_model_path, device=device)
         )
         self.tracks: List[Track] = []
         self._next_id = 1
