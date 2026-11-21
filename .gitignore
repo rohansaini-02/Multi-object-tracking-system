@@ -21,6 +21,8 @@ ENV/
 *.mp4
 test_out.mp4
 .opencode/
+Ultralytics/
+.ultralytics/
 
 # ML Weights & Datasets
 weights/*.pt
