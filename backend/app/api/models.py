@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from backend.app.api.auth import get_current_user
+from backend.app.core.cache import cache_manager
 from backend.app.models.user import User
 
 logger = logging.getLogger("uvicorn")
@@ -60,7 +61,11 @@ class WeightOption(BaseModel):
 
 
 def _get_available_weights() -> List[WeightOption]:
-    """Scan the weights directory and build the catalog of selectable Re-ID weights."""
+    """Scan the weights directory and build the catalog of selectable Re-ID weights (cached in L1 TTLCache)."""
+    cached = cache_manager.get_model_l1("reid_weights_catalog")
+    if cached is not None:
+        return cached
+
     catalog: List[WeightOption] = []
 
     # 1. Base appearance model (always available, uses torchvision ImageNet weights)
@@ -126,6 +131,7 @@ def _get_available_weights() -> List[WeightOption]:
                     )
                 )
 
+    cache_manager.set_model_l1("reid_weights_catalog", catalog)
     return catalog
 
 
@@ -187,6 +193,7 @@ def _run_training_worker(epochs: int, batch_size: int, lr: float):
             _TRAINING_STATE["is_training"] = False
             _TRAINING_STATE["status"] = "COMPLETED"
             _TRAINING_STATE["logs"].append("✓ Model training completed successfully and saved to weights/reid_fine_tuned.pth")
+            cache_manager.set_model_l1("reid_weights_catalog", None)
 
     except Exception as exc:
         logger.exception("[TRAINING ERROR] Re-ID fine-tuning failed: %s", exc)
