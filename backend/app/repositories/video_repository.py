@@ -106,6 +106,13 @@ class VideoRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def update_filename(self, video: Video, filename: str) -> Video:
+        """Update the display filename of an existing Video record."""
+        video.filename = filename
+        await self.session.commit()
+        await self.session.refresh(video)
+        return video
+
     async def delete(self, video_id: str) -> bool:
         """
         Delete a Video record by primary key UUID.
