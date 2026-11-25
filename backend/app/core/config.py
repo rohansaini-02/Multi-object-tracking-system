@@ -44,6 +44,27 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
 
+    # Transactional Email & Password Recovery (Resend API)
+    RESEND_API_KEY: str = ""
+    EMAILS_FROM_EMAIL: str = "onboarding@resend.dev"
+    EMAILS_FROM_NAME: str = "Multi-Object Tracking System (MOTS)"
+    FRONTEND_BASE_URL: str = "http://localhost:5173"
+    RESET_PASSWORD_EXPIRE_MINUTES: int = 15
+
+    # Cloud Object Storage (Cloudflare R2 / AWS S3 / Backblaze B2 / MinIO)
+    STORAGE_BACKEND: str = "local"  # "local" | "s3"
+    S3_ENDPOINT_URL: str = ""
+    S3_ACCESS_KEY_ID: str = ""
+    S3_SECRET_ACCESS_KEY: str = ""
+    S3_BUCKET_NAME: str = "mot-system-videos"
+    S3_REGION: str = "auto"
+    S3_PUBLIC_DOMAIN: str = ""
+
+    # Cloud Storage Monitoring & 9 GB Free-Tier Alerting
+    STORAGE_FREE_TIER_LIMIT_GB: float = 10.0
+    STORAGE_WARNING_THRESHOLD_GB: float = 9.0
+    STORAGE_ALERT_EMAIL: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
