@@ -90,6 +90,33 @@ def build_artifact_urls(job_id: str) -> Dict[str, str]:
     }
 
 
+def build_processed_filename(source_filename: Optional[str], suffix: str = "_Processed", ext: str = ".mp4") -> str:
+    """
+    Build a processed artifact filename by preserving the original stem and
+    appending `Processed` (e.g. 'street.mp4' -> 'street_Processed.mp4').
+    """
+    if not source_filename:
+        return f"video{suffix}{ext}"
+    base = os.path.basename(source_filename.replace("\\", "/")).strip()
+    stem, _ = os.path.splitext(base)
+    clean_stem = stem or "video"
+    return f"{clean_stem}{suffix}{ext}"
+
+
+def build_s3_artifact_keys(job_id: str, source_filename: Optional[str] = None) -> Dict[str, str]:
+    """Build canonical S3/R2 object keys for tracking job outputs."""
+    if source_filename:
+        video_name = build_processed_filename(source_filename, "_Processed", ".mp4")
+        mot_name = build_processed_filename(source_filename, "_Processed_mot", ".txt")
+    else:
+        video_name = f"{job_id}_annotated.mp4"
+        mot_name = f"{job_id}_mot.txt"
+    return {
+        "annotated_video_key": f"{ARTIFACT_SUBDIR}/{job_id}/{video_name}",
+        "output_mot_key": f"{ARTIFACT_SUBDIR}/{job_id}/{mot_name}",
+    }
+
+
 def artifact_exists(path: str) -> bool:
     """
     Check whether an artifact file is present on disk.
@@ -101,6 +128,9 @@ def artifact_exists(path: str) -> bool:
         True if the path points to an existing regular file, False otherwise.
     """
     return bool(path) and os.path.isfile(path)
+
+
+from ml.utils.draw import COCO_CLASSES
 
 
 def parse_mot_frames(mot_path: str) -> Dict[int, List[Dict]]:
@@ -147,11 +177,15 @@ def parse_mot_frames(mot_path: str) -> Dict[int, List[Dict]]:
                     width = float(parts[4])
                     height = float(parts[5])
                     confidence = float(parts[6])
+                    class_id = int(float(parts[7])) if len(parts) > 7 and parts[7].strip() not in ("-1", "") else 0
+                    class_name = COCO_CLASSES.get(class_id, "person")
                 except ValueError:
                     continue
 
                 entry = {
                     "track_id": track_id,
+                    "class_id": class_id,
+                    "class_name": class_name,
                     "x1": round(left, 2),
                     "y1": round(top, 2),
                     "x2": round(left + width, 2),
@@ -199,6 +233,7 @@ def parse_mot_results(mot_path: str, max_tracks: int = 10) -> Dict:
     track_conf_sum: Dict[int, float] = {}
     track_first_frame: Dict[int, int] = {}
     track_last_frame: Dict[int, int] = {}
+    track_class: Dict[int, int] = {}
 
     total_detections = 0
     first_frame = 0
@@ -219,12 +254,15 @@ def parse_mot_results(mot_path: str, max_tracks: int = 10) -> Dict:
                     frame = int(float(parts[0]))
                     track_id = int(float(parts[1]))
                     confidence = float(parts[6])
+                    class_id = int(float(parts[7])) if len(parts) > 7 and parts[7].strip() not in ("-1", "") else 0
                 except ValueError:
                     continue
 
                 total_detections += 1
                 track_frames[track_id] = track_frames.get(track_id, 0) + 1
                 track_conf_sum[track_id] = track_conf_sum.get(track_id, 0.0) + confidence
+                if track_id not in track_class and class_id != 0:
+                    track_class[track_id] = class_id
 
                 if track_id not in track_first_frame or frame < track_first_frame[track_id]:
                     track_first_frame[track_id] = frame
@@ -248,9 +286,12 @@ def parse_mot_results(mot_path: str, max_tracks: int = 10) -> Dict:
 
     tracks: List[Dict] = []
     for track_id, frames in ordered_tracks[:max_tracks]:
+        cid = track_class.get(track_id, 0)
         tracks.append(
             {
                 "track_id": track_id,
+                "class_id": cid,
+                "class_name": COCO_CLASSES.get(cid, "person"),
                 "frames": frames,
                 "avg_confidence": round(track_conf_sum.get(track_id, 0.0) / frames, 4),
                 "first_frame": track_first_frame.get(track_id, 0),

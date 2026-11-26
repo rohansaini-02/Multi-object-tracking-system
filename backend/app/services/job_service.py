@@ -14,6 +14,14 @@ from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import HTTPException, status
 
+from backend.app.core.cache import cache_manager
+from backend.app.core.storage import (
+    S3StorageBackend,
+    is_s3_configured,
+    is_s3_uri,
+    make_s3_uri,
+    parse_s3_key,
+)
 from backend.app.db import database
 from backend.app.models.tracking_job import JobStatus
 from backend.app.repositories.tracking_job_repository import TrackingJobRepository
@@ -29,6 +37,7 @@ from backend.app.services.job_artifact_service import (
     build_artifact_paths,
     build_artifact_temp_paths,
     build_artifact_urls,
+    build_s3_artifact_keys,
     get_output_dir,
     parse_mot_results,
 )
@@ -84,6 +93,8 @@ async def _run_tracking_job_in_worker(
     max_cosine_distance: float,
     max_age: int,
     n_init: int,
+    reid_weights: Optional[str] = None,
+    target_classes: Optional[List[int]] = None,
     progress_callback: Optional[Callable[[int, int, int], Any]] = None,
 ) -> Dict[str, Any]:
     """
@@ -107,6 +118,8 @@ async def _run_tracking_job_in_worker(
                 "max_cosine_distance": max_cosine_distance,
                 "max_age": max_age,
                 "n_init": n_init,
+                "reid_weights": reid_weights,
+                "target_classes": target_classes,
             }
 
             env = dict(os.environ)
@@ -224,6 +237,8 @@ class JobService:
             "max_cosine_distance": req.max_cosine_distance,
             "max_age": req.max_age,
             "n_init": req.n_init,
+            "reid_weights": req.reid_weights,
+            "target_classes": req.target_classes,
         }
 
         job = await self.job_repo.create(
@@ -234,15 +249,22 @@ class JobService:
 
         # Dispatch background pipeline processing task asynchronously
         task = asyncio.create_task(
-            self._execute_pipeline(job.id, video.file_path, config)
+            self._execute_pipeline(job.id, video.file_path, config, source_filename=video.filename)
         )
         _BACKGROUND_TASKS.add(task)
         task.add_done_callback(_BACKGROUND_TASKS.discard)
 
         return JobResponse.model_validate(job)
 
-    async def _execute_pipeline(self, job_id: str, video_path: str, config: dict):
+    async def _execute_pipeline(
+        self,
+        job_id: str,
+        video_path: str,
+        config: dict,
+        source_filename: Optional[str] = None,
+    ):
         """Run the tracking pipeline and persist the resulting artifacts + statistics."""
+        use_cloud = is_s3_configured() and (is_s3_uri(video_path) or is_s3_configured())
         artifact_paths = build_artifact_paths(job_id)
         staging_paths = build_artifact_temp_paths(job_id)
 
@@ -253,15 +275,13 @@ class JobService:
 
         try:
             await self._update_job_status(job_id, JobStatus.PROCESSING, progress=5)
-
-            output_dir = get_output_dir()
-            os.makedirs(output_dir, exist_ok=True)
-
             last_saved_pct = 5
 
             async def on_progress(curr_f: int, tot_f: int, pct: int):
                 nonlocal last_saved_pct
-                if pct >= last_saved_pct + 2 or pct == 95:
+                await cache_manager.set_job_progress(job_id, pct)
+
+                if pct >= last_saved_pct + 10 or pct == 95:
                     last_saved_pct = pct
                     try:
                         await self._update_job_status(
@@ -270,43 +290,93 @@ class JobService:
                     except Exception as prog_exc:
                         logger.debug("Failed to record intermediate progress: %s", prog_exc)
 
-            res = await _run_tracking_job_in_worker(
-                video_path,
-                staging_video,
-                staging_mot,
-                config.get("conf_threshold", 0.50),
-                config.get("max_cosine_distance", 0.20),
-                config.get("max_age", 30),
-                config.get("n_init", 3),
-                progress_callback=on_progress,
-            )
+            if use_cloud:
+                # Zero-Disk Cloud Mode: download to temp dir, track, upload outputs to R2, auto-clean temp dir
+                s3 = S3StorageBackend()
+                s3_keys = build_s3_artifact_keys(job_id, source_filename=source_filename)
+                with tempfile.TemporaryDirectory(prefix=f"mot_cloud_job_{job_id}_") as tmp_dir:
+                    if is_s3_uri(video_path):
+                        local_input = os.path.join(tmp_dir, "input_source.mp4")
+                        await asyncio.to_thread(s3.download_file, video_path, local_input)
+                    else:
+                        local_input = video_path
 
-            mot_stats = parse_mot_results(staging_mot)
-            summary_stats = {
-                "total_tracks": mot_stats["total_tracks"],
-                "total_detections": mot_stats["total_detections"],
-                "total_frames": mot_stats["total_frames"],
-                "first_frame": mot_stats["first_frame"],
-                "last_frame": mot_stats["last_frame"],
-                "avg_track_length": mot_stats["avg_track_length"],
-                "longest_track_frames": mot_stats["longest_track_frames"],
-                "tracks": mot_stats["tracks"],
-            }
+                    tmp_video = os.path.join(tmp_dir, f"{job_id}_annotated.mp4")
+                    tmp_mot = os.path.join(tmp_dir, f"{job_id}_mot.txt")
 
-            # Publish the artifacts atomically. The static mount serves these
-            # paths directly, so moving them into place only once they are
-            # complete prevents a truncated response with a stale
-            # Content-Length header.
-            os.replace(staging_video, final_video)
-            os.replace(staging_mot, final_mot)
+                    res = await _run_tracking_job_in_worker(
+                        local_input,
+                        tmp_video,
+                        tmp_mot,
+                        config.get("conf_threshold", 0.50),
+                        config.get("max_cosine_distance", 0.20),
+                        config.get("max_age", 30),
+                        config.get("n_init", 3),
+                        reid_weights=config.get("reid_weights"),
+                        target_classes=config.get("target_classes"),
+                        progress_callback=on_progress,
+                    )
+
+                    mot_stats = parse_mot_results(tmp_mot)
+                    summary_stats = {
+                        "total_tracks": mot_stats["total_tracks"],
+                        "total_detections": mot_stats["total_detections"],
+                        "total_frames": mot_stats["total_frames"],
+                        "first_frame": mot_stats["first_frame"],
+                        "last_frame": mot_stats["last_frame"],
+                        "avg_track_length": mot_stats["avg_track_length"],
+                        "longest_track_frames": mot_stats["longest_track_frames"],
+                        "tracks": mot_stats["tracks"],
+                    }
+
+                    final_video_uri = await asyncio.to_thread(
+                        s3.upload_file, tmp_video, s3_keys["annotated_video_key"], "video/mp4"
+                    )
+                    final_mot_uri = await asyncio.to_thread(
+                        s3.upload_file, tmp_mot, s3_keys["output_mot_key"], "text/plain"
+                    )
+            else:
+                # Local Disk Mode
+                output_dir = get_output_dir()
+                os.makedirs(output_dir, exist_ok=True)
+
+                res = await _run_tracking_job_in_worker(
+                    video_path,
+                    staging_video,
+                    staging_mot,
+                    config.get("conf_threshold", 0.50),
+                    config.get("max_cosine_distance", 0.20),
+                    config.get("max_age", 30),
+                    config.get("n_init", 3),
+                    reid_weights=config.get("reid_weights"),
+                    target_classes=config.get("target_classes"),
+                    progress_callback=on_progress,
+                )
+
+                mot_stats = parse_mot_results(staging_mot)
+                summary_stats = {
+                    "total_tracks": mot_stats["total_tracks"],
+                    "total_detections": mot_stats["total_detections"],
+                    "total_frames": mot_stats["total_frames"],
+                    "first_frame": mot_stats["first_frame"],
+                    "last_frame": mot_stats["last_frame"],
+                    "avg_track_length": mot_stats["avg_track_length"],
+                    "longest_track_frames": mot_stats["longest_track_frames"],
+                    "tracks": mot_stats["tracks"],
+                }
+
+                os.replace(staging_video, final_video)
+                os.replace(staging_mot, final_mot)
+                final_video_uri = final_video
+                final_mot_uri = final_mot
 
             try:
                 await self._persist_track_result(
                     job_id=job_id,
                     total_tracks=int(res.get("total_tracks") or mot_stats["total_tracks"]),
                     fps=float(res.get("fps") or 0.0),
-                    output_video_path=final_video,
-                    output_mot_path=final_mot,
+                    output_video_path=final_video_uri,
+                    output_mot_path=final_mot_uri,
                     summary=summary_stats,
                 )
             except Exception as persist_exc:
@@ -317,6 +387,15 @@ class JobService:
                 )
 
             await self._update_job_status(job_id, JobStatus.COMPLETED, progress=100)
+
+            if use_cloud:
+                try:
+                    from backend.app.services.storage_monitor_service import check_and_alert_storage_usage
+
+                    task = asyncio.create_task(check_and_alert_storage_usage(force_refresh=True))
+                    task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+                except Exception:
+                    pass
         except Exception as e:
             logger.warning("[JOB ERROR] Job %s failed: %s", job_id, e)
             _discard_partial_artifacts(staging_video, staging_mot)
@@ -335,6 +414,11 @@ class JobService:
         error_message: Optional[str] = None,
     ) -> None:
         """Update job status using a dedicated background session."""
+        if progress is not None:
+            try:
+                await cache_manager.set_job_progress(job_id, progress)
+            except Exception:
+                pass
         async with database.AsyncSessionLocal() as session:
             repo = TrackingJobRepository(session)
             await repo.update_status(
@@ -385,12 +469,40 @@ class JobService:
 
         paths = build_artifact_paths(job_id)
         urls = build_artifact_urls(job_id)
+        s3_keys = build_s3_artifact_keys(job_id)
+
+        annotated_local = artifact_exists(paths["annotated_video_path"])
+        mot_local = artifact_exists(paths["output_mot_path"])
+
+        annotated_cloud = False
+        mot_cloud = False
+        annotated_filename = f"{job_id}_annotated.mp4"
+        mot_filename = f"{job_id}_mot.txt"
+
+        record = None
+        if self.track_result_repo is not None:
+            record = await self.track_result_repo.get_by_job_id(job_id)
+
+        if record and is_s3_uri(getattr(record, "output_video_path", "")):
+            s3_keys["annotated_video_key"] = parse_s3_key(record.output_video_path)
+            annotated_filename = os.path.basename(s3_keys["annotated_video_key"])
+            if not annotated_local and is_s3_configured():
+                annotated_cloud = True
+        if record and is_s3_uri(getattr(record, "output_mot_path", "")):
+            s3_keys["output_mot_key"] = parse_s3_key(record.output_mot_path)
+            mot_filename = os.path.basename(s3_keys["output_mot_key"])
+            if not mot_local and is_s3_configured():
+                mot_cloud = True
 
         return {
             "paths": paths,
             "urls": urls,
-            "annotated_video_available": artifact_exists(paths["annotated_video_path"]),
-            "mot_results_available": artifact_exists(paths["output_mot_path"]),
+            "s3_keys": s3_keys,
+            "annotated_filename": annotated_filename,
+            "mot_filename": mot_filename,
+            "annotated_video_available": annotated_local or annotated_cloud,
+            "mot_results_available": mot_local or mot_cloud,
+            "is_cloud": annotated_cloud or mot_cloud,
         }
 
     async def get_source_video_fps(self, job_id: str, user_id: str) -> Optional[float]:
@@ -445,6 +557,11 @@ class JobService:
         Raises:
             HTTPException 404: If the job does not exist or belongs to another user.
         """
+        cache_key = f"job_results:{job_id}"
+        cached_res = cache_manager.get_system_l1(cache_key)
+        if cached_res is not None:
+            return cached_res
+
         job = await self.job_repo.get_by_id(job_id)
         if not job or job.user_id != user_id:
             raise HTTPException(
@@ -489,10 +606,38 @@ class JobService:
 
         video = await self.video_repo.get_by_id(job.video_id)
         source_video_url = None
-        if video and video.file_path:
-            source_video_url = f"/uploads/{os.path.basename(video.file_path)}"
+        s3_client = S3StorageBackend() if is_s3_configured() else None
 
-        return JobResultsResponse(
+        if video and video.file_path:
+            if is_s3_uri(video.file_path) and s3_client is not None:
+                source_video_url = s3_client.generate_presigned_get_url(
+                    video.file_path,
+                    filename=video.filename,
+                    inline=True,
+                    expires_in=3600,
+                )
+            elif os.path.isfile(video.file_path):
+                source_video_url = f"/uploads/{os.path.basename(video.file_path)}"
+
+        annotated_video_url = urls["annotated_video_url"]
+        mot_results_url = urls["mot_results_url"]
+        if artifacts.get("is_cloud") and s3_client is not None:
+            if artifacts.get("annotated_video_available"):
+                annotated_video_url = s3_client.generate_presigned_get_url(
+                    artifacts["s3_keys"]["annotated_video_key"],
+                    filename=artifacts.get("annotated_filename", f"{job_id}_annotated.mp4"),
+                    inline=True,
+                    expires_in=3600,
+                )
+            if artifacts.get("mot_results_available"):
+                mot_results_url = s3_client.generate_presigned_get_url(
+                    artifacts["s3_keys"]["output_mot_key"],
+                    filename=artifacts.get("mot_filename", f"{job_id}_mot.txt"),
+                    inline=False,
+                    expires_in=3600,
+                )
+
+        res_payload = JobResultsResponse(
             job_id=job.id,
             status=job.status.value if hasattr(job.status, "value") else str(job.status),
             video_id=job.video_id,
@@ -506,10 +651,13 @@ class JobService:
             annotated_video_available=artifacts["annotated_video_available"],
             mot_results_available=artifacts["mot_results_available"],
             source_video_url=source_video_url,
-            annotated_video_url=urls["annotated_video_url"],
-            mot_results_url=urls["mot_results_url"],
+            annotated_video_url=annotated_video_url,
+            mot_results_url=mot_results_url,
             error_message=job.error_message,
         )
+        if job.status == JobStatus.COMPLETED and not artifacts.get("is_cloud"):
+            cache_manager.set_system_l1(cache_key, res_payload)
+        return res_payload
 
     async def get_job(self, job_id: str, user_id: str) -> JobResponse:
         job = await self.job_repo.get_by_id(job_id)
@@ -518,6 +666,10 @@ class JobService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Job '{job_id}' not found.",
             )
+        # Check atomic progress in Redis distributed cache (SET job:{id}:progress)
+        cached_pct = await cache_manager.get_job_progress(job_id)
+        if cached_pct is not None and job.status == JobStatus.PROCESSING:
+            job.progress_percentage = cached_pct
         return JobResponse.model_validate(job)
 
     async def list_user_jobs(self, user_id: str) -> List[JobResponse]:
@@ -535,6 +687,9 @@ class JobService:
                 detail=f"Job '{job_id}' not found.",
             )
 
+        # Invalidate cached results
+        cache_manager.set_system_l1(f"job_results:{job_id}", None)
+
         # Remove physical disk artifacts
         paths = build_artifact_paths(job_id)
         temp_paths = build_artifact_temp_paths(job_id)
@@ -549,6 +704,20 @@ class JobService:
                     os.remove(path)
                 except OSError:
                     pass
+
+        # Remove Cloudflare R2 / S3 artifacts if configured
+        if is_s3_configured():
+            s3 = S3StorageBackend()
+            record = None
+            if self.track_result_repo is not None:
+                record = await self.track_result_repo.get_by_job_id(job_id)
+            if record and is_s3_uri(getattr(record, "output_video_path", "")):
+                await asyncio.to_thread(s3.delete_object, record.output_video_path)
+            if record and is_s3_uri(getattr(record, "output_mot_path", "")):
+                await asyncio.to_thread(s3.delete_object, record.output_mot_path)
+            s3_keys = build_s3_artifact_keys(job_id)
+            await asyncio.to_thread(s3.delete_object, s3_keys["annotated_video_key"])
+            await asyncio.to_thread(s3.delete_object, s3_keys["output_mot_key"])
 
         await self.job_repo.delete(job_id)
         return {"status": "deleted", "job_id": job_id}
