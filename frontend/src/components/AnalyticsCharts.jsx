@@ -132,73 +132,102 @@ export default function AnalyticsCharts({ jobs = [], jobStats = {} }) {
             </span>
           </div>
 
-          <div style={{ height: '140px', position: 'relative', display: 'flex', alignItems: 'flex-end', gap: '8px', paddingBottom: '22px' }}>
-            {lifespanBins.map((bin, idx) => {
-              const heightPct = Math.round((bin.count / maxLifespanCount) * 100);
-              const isHovered = hoveredLifespan === idx;
-              return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ height: '132px', position: 'relative', display: 'flex', alignItems: 'flex-end', gap: '10px', paddingTop: '20px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)' }}>
+              {/* Subtle horizontal reference gridlines */}
+              <div style={{ position: 'absolute', left: 0, right: 0, top: '35%', borderTop: '1px dashed rgba(255, 255, 255, 0.05)', pointerEvents: 'none' }} />
+              <div style={{ position: 'absolute', left: 0, right: 0, top: '68%', borderTop: '1px dashed rgba(255, 255, 255, 0.05)', pointerEvents: 'none' }} />
+
+              {lifespanBins.map((bin, idx) => {
+                const heightPct = bin.count > 0 ? Math.max(10, Math.round((bin.count / maxLifespanCount) * 100)) : 0;
+                const isHovered = hoveredLifespan === idx;
+                const hasData = bin.count > 0;
+                return (
+                  <div
+                    key={bin.label}
+                    style={{
+                      flex: 1,
+                      height: '100%',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'flex-end',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                      position: 'relative',
+                    }}
+                    onMouseEnter={() => setHoveredLifespan(idx)}
+                    onMouseLeave={() => setHoveredLifespan(null)}
+                  >
+                    {isHovered && (
+                      <div
+                        className="font-mono"
+                        style={{
+                          position: 'absolute',
+                          top: '-18px',
+                          backgroundColor: '#05080f',
+                          border: '1px solid var(--accent-cyan)',
+                          padding: '2px 7px',
+                          borderRadius: '4px',
+                          fontSize: '0.65rem',
+                          color: 'var(--accent-cyan)',
+                          whiteSpace: 'nowrap',
+                          zIndex: 10,
+                          boxShadow: '0 4px 12px rgba(0, 0, 0, 0.6)',
+                        }}
+                      >
+                        {bin.count} tracks ({totalTracks ? ((bin.count / totalTracks) * 100).toFixed(0) : 0}%)
+                      </div>
+                    )}
+
+                    {hasData && !isHovered && (
+                      <span className="font-mono" style={{ fontSize: '0.64rem', color: 'var(--accent-cyan)', fontWeight: 700, marginBottom: '4px' }}>
+                        {bin.count}
+                      </span>
+                    )}
+
+                    <div
+                      style={{
+                        width: '100%',
+                        height: hasData ? `${heightPct}%` : '3px',
+                        background: hasData
+                          ? isHovered
+                            ? 'linear-gradient(180deg, #67f3ff 0%, rgba(0, 229, 255, 0.55) 100%)'
+                            : 'linear-gradient(180deg, rgba(0, 229, 255, 0.92) 0%, rgba(0, 229, 255, 0.24) 100%)'
+                          : 'rgba(255, 255, 255, 0.1)',
+                        borderRadius: hasData ? '5px 5px 0 0' : '2px',
+                        borderTop: hasData ? '2px solid #7cf5ff' : 'none',
+                        boxShadow: hasData
+                          ? isHovered
+                            ? '0 0 18px rgba(0, 229, 255, 0.6)'
+                            : '0 0 12px rgba(0, 229, 255, 0.22)'
+                          : 'none',
+                        transition: 'all 0.2s ease',
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Clean X-Axis Labels Row */}
+            <div style={{ display: 'flex', gap: '10px' }}>
+              {lifespanBins.map((bin, idx) => (
                 <div
                   key={bin.label}
+                  className="font-mono"
                   style={{
                     flex: 1,
-                    height: '100%',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'flex-end',
-                    alignItems: 'center',
-                    cursor: 'pointer',
-                    position: 'relative',
+                    textAlign: 'center',
+                    fontSize: '0.63rem',
+                    color: hoveredLifespan === idx ? 'var(--accent-cyan)' : 'var(--text-secondary)',
+                    fontWeight: hoveredLifespan === idx ? 700 : 500,
+                    whiteSpace: 'nowrap',
                   }}
-                  onMouseEnter={() => setHoveredLifespan(idx)}
-                  onMouseLeave={() => setHoveredLifespan(null)}
                 >
-                  {isHovered && (
-                    <div
-                      className="font-mono"
-                      style={{
-                        position: 'absolute',
-                        top: '-24px',
-                        backgroundColor: 'var(--bg-elevated)',
-                        border: '1px solid var(--border-cyan)',
-                        padding: '2px 6px',
-                        borderRadius: '4px',
-                        fontSize: '0.65rem',
-                        color: 'var(--accent-cyan)',
-                        whiteSpace: 'nowrap',
-                        zIndex: 10,
-                      }}
-                    >
-                      {bin.count} tracks ({totalTracks ? ((bin.count / totalTracks) * 100).toFixed(0) : 0}%)
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      width: '100%',
-                      height: `${Math.max(4, heightPct)}%`,
-                      backgroundColor: isHovered ? 'var(--accent-cyan)' : 'rgba(0, 229, 255, 0.45)',
-                      borderRadius: '4px 4px 1px 1px',
-                      transition: 'all 0.2s ease',
-                      border: '1px solid rgba(0, 229, 255, 0.6)',
-                      boxShadow: isHovered ? '0 0 12px rgba(0, 229, 255, 0.5)' : 'none',
-                    }}
-                  />
-
-                  <div
-                    className="font-mono"
-                    style={{
-                      position: 'absolute',
-                      bottom: 0,
-                      fontSize: '0.62rem',
-                      color: isHovered ? 'var(--accent-cyan)' : 'var(--text-muted)',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {bin.label}
-                  </div>
+                  {bin.label}
                 </div>
-              );
-            })}
+              ))}
+            </div>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.68rem', color: 'var(--text-secondary)', marginTop: '4px', borderTop: '1px solid var(--border-subtle)', paddingTop: '6px' }}>
@@ -220,73 +249,102 @@ export default function AnalyticsCharts({ jobs = [], jobStats = {} }) {
             </span>
           </div>
 
-          <div style={{ height: '140px', position: 'relative', display: 'flex', alignItems: 'flex-end', gap: '8px', paddingBottom: '22px' }}>
-            {confidenceBins.map((bin, idx) => {
-              const heightPct = Math.round((bin.count / maxConfCount) * 100);
-              const isHovered = hoveredConfidence === idx;
-              return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ height: '132px', position: 'relative', display: 'flex', alignItems: 'flex-end', gap: '10px', paddingTop: '20px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)' }}>
+              {/* Subtle horizontal reference gridlines */}
+              <div style={{ position: 'absolute', left: 0, right: 0, top: '35%', borderTop: '1px dashed rgba(255, 255, 255, 0.05)', pointerEvents: 'none' }} />
+              <div style={{ position: 'absolute', left: 0, right: 0, top: '68%', borderTop: '1px dashed rgba(255, 255, 255, 0.05)', pointerEvents: 'none' }} />
+
+              {confidenceBins.map((bin, idx) => {
+                const heightPct = bin.count > 0 ? Math.max(10, Math.round((bin.count / maxConfCount) * 100)) : 0;
+                const isHovered = hoveredConfidence === idx;
+                const hasData = bin.count > 0;
+                return (
+                  <div
+                    key={bin.label}
+                    style={{
+                      flex: 1,
+                      height: '100%',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'flex-end',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                      position: 'relative',
+                    }}
+                    onMouseEnter={() => setHoveredConfidence(idx)}
+                    onMouseLeave={() => setHoveredConfidence(null)}
+                  >
+                    {isHovered && (
+                      <div
+                        className="font-mono"
+                        style={{
+                          position: 'absolute',
+                          top: '-18px',
+                          backgroundColor: '#05080f',
+                          border: '1px solid var(--accent-emerald)',
+                          padding: '2px 7px',
+                          borderRadius: '4px',
+                          fontSize: '0.65rem',
+                          color: 'var(--accent-emerald)',
+                          whiteSpace: 'nowrap',
+                          zIndex: 10,
+                          boxShadow: '0 4px 12px rgba(0, 0, 0, 0.6)',
+                        }}
+                      >
+                        {bin.count} tracks
+                      </div>
+                    )}
+
+                    {hasData && !isHovered && (
+                      <span className="font-mono" style={{ fontSize: '0.64rem', color: 'var(--accent-emerald)', fontWeight: 700, marginBottom: '4px' }}>
+                        {bin.count}
+                      </span>
+                    )}
+
+                    <div
+                      style={{
+                        width: '100%',
+                        height: hasData ? `${heightPct}%` : '3px',
+                        background: hasData
+                          ? isHovered
+                            ? 'linear-gradient(180deg, #6ee7b7 0%, rgba(16, 185, 129, 0.55) 100%)'
+                            : 'linear-gradient(180deg, rgba(16, 185, 129, 0.92) 0%, rgba(16, 185, 129, 0.24) 100%)'
+                          : 'rgba(255, 255, 255, 0.1)',
+                        borderRadius: hasData ? '5px 5px 0 0' : '2px',
+                        borderTop: hasData ? '2px solid #6ee7b7' : 'none',
+                        boxShadow: hasData
+                          ? isHovered
+                            ? '0 0 18px rgba(16, 185, 129, 0.6)'
+                            : '0 0 12px rgba(16, 185, 129, 0.22)'
+                          : 'none',
+                        transition: 'all 0.2s ease',
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Clean X-Axis Labels Row */}
+            <div style={{ display: 'flex', gap: '10px' }}>
+              {confidenceBins.map((bin, idx) => (
                 <div
                   key={bin.label}
+                  className="font-mono"
                   style={{
                     flex: 1,
-                    height: '100%',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'flex-end',
-                    alignItems: 'center',
-                    cursor: 'pointer',
-                    position: 'relative',
+                    textAlign: 'center',
+                    fontSize: '0.61rem',
+                    color: hoveredConfidence === idx ? 'var(--accent-emerald)' : 'var(--text-secondary)',
+                    fontWeight: hoveredConfidence === idx ? 700 : 500,
+                    whiteSpace: 'nowrap',
                   }}
-                  onMouseEnter={() => setHoveredConfidence(idx)}
-                  onMouseLeave={() => setHoveredConfidence(null)}
                 >
-                  {isHovered && (
-                    <div
-                      className="font-mono"
-                      style={{
-                        position: 'absolute',
-                        top: '-24px',
-                        backgroundColor: 'var(--bg-elevated)',
-                        border: '1px solid var(--accent-emerald)',
-                        padding: '2px 6px',
-                        borderRadius: '4px',
-                        fontSize: '0.65rem',
-                        color: 'var(--accent-emerald)',
-                        whiteSpace: 'nowrap',
-                        zIndex: 10,
-                      }}
-                    >
-                      {bin.count} tracks
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      width: '100%',
-                      height: `${Math.max(4, heightPct)}%`,
-                      backgroundColor: isHovered ? 'var(--accent-emerald)' : 'rgba(16, 185, 129, 0.45)',
-                      borderRadius: '4px 4px 1px 1px',
-                      transition: 'all 0.2s ease',
-                      border: '1px solid rgba(16, 185, 129, 0.6)',
-                      boxShadow: isHovered ? '0 0 12px rgba(16, 185, 129, 0.5)' : 'none',
-                    }}
-                  />
-
-                  <div
-                    className="font-mono"
-                    style={{
-                      position: 'absolute',
-                      bottom: 0,
-                      fontSize: '0.60rem',
-                      color: isHovered ? 'var(--accent-emerald)' : 'var(--text-muted)',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {bin.label}
-                  </div>
+                  {bin.label}
                 </div>
-              );
-            })}
+              ))}
+            </div>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.68rem', color: 'var(--text-secondary)', marginTop: '4px', borderTop: '1px solid var(--border-subtle)', paddingTop: '6px' }}>
