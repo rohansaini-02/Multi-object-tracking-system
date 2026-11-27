@@ -95,7 +95,10 @@ def get_password_hash(password: str) -> str:
 
 
 def create_access_token(
-    subject: Union[str, Any], expires_delta: Optional[timedelta] = None
+    subject: Union[str, Any],
+    expires_delta: Optional[timedelta] = None,
+    token_version: int = 1,
+    session_id: Optional[str] = None,
 ) -> str:
     """
     Construct and sign a PyJWT bearer access token for a given user subject.
@@ -103,9 +106,8 @@ def create_access_token(
     Args:
         subject: User identifier string (e.g. user UUID) stored in the token 'sub' claim.
         expires_delta: Optional custom token lifetime duration. Defaults to ACCESS_TOKEN_EXPIRE_MINUTES.
-
-    Returns:
-        Signed JWT string formatted with header, payload, and HS256 signature.
+        token_version: Current user session version ('tv' claim) used for instant session revocation.
+        session_id: Optional UserSession UUID ('sid' claim) for per-device session revocation.
     """
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
@@ -114,7 +116,9 @@ def create_access_token(
             minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
         )
 
-    to_encode = {"exp": expire, "sub": str(subject)}
+    to_encode: Dict[str, Any] = {"exp": expire, "sub": str(subject), "tv": int(token_version)}
+    if session_id:
+        to_encode["sid"] = str(session_id)
     encoded_jwt = jwt.encode(
         to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM
     )
@@ -141,3 +145,45 @@ def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
         return payload
     except jwt.PyJWTError:
         return None
+
+
+def create_password_reset_token(email: str, password_hash: Optional[str] = None) -> str:
+    """
+    Generate a cryptographically signed single-use password reset token with 15-minute TTL.
+
+    Encodes:
+    - sub: Target user email address
+    - purpose: 'password_reset'
+    - pfp: Fingerprint of current password hash (invalidates automatically once password changes)
+    - exp: UTC expiration timestamp (15 minutes)
+    - jti: Unique cryptographic nonce
+    """
+    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.RESET_PASSWORD_EXPIRE_MINUTES)
+    pwd_fingerprint = password_hash[-10:] if password_hash else "initial"
+    nonce = hashlib.sha256(os.urandom(16)).hexdigest()[:16]
+
+    to_encode = {
+        "sub": str(email).strip().lower(),
+        "purpose": "password_reset",
+        "pfp": pwd_fingerprint,
+        "exp": expire,
+        "jti": nonce,
+    }
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def verify_password_reset_token(token: str) -> Optional[Dict[str, Any]]:
+    """
+    Verify signature, expiration claim, and purpose of a password reset token.
+
+    Returns:
+        Decoded payload dictionary if valid and non-expired; None if signature or claims fail.
+    """
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        if payload.get("purpose") != "password_reset":
+            return None
+        return payload
+    except jwt.PyJWTError:
+        return None
+

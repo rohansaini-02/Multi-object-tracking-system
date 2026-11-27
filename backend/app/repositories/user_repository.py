@@ -8,11 +8,13 @@ Architectural Role:
 - Executes parameterized queries via AsyncSession.
 """
 
-from typing import Optional
-from sqlalchemy import select
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.user import User
+from backend.app.models.user_session import UserSession
 
 
 class UserRepository:
@@ -115,3 +117,118 @@ class UserRepository:
         await self.session.commit()
         await self.session.refresh(user)
         return user
+
+    async def update_password(self, user: User, hashed_password: str) -> User:
+        """
+        Update the hashed password for a user record and bump `token_version`
+        so all existing JWT sessions on other devices are immediately revoked.
+        """
+        db_user = await self.get_by_id(user.id)
+        target = db_user if db_user is not None else user
+        target.hashed_password = hashed_password
+        target.token_version = int(getattr(target, "token_version", 1) or 1) + 1
+        await self.session.commit()
+        await self.session.refresh(target)
+        return target
+
+    async def increment_token_version(self, user_id: str) -> int:
+        """
+        Increment `token_version` for a user to invalidate all previously issued JWTs.
+        """
+        db_user = await self.get_by_id(user_id)
+        if not db_user:
+            return 1
+        db_user.token_version = int(getattr(db_user, "token_version", 1) or 1) + 1
+        await self.session.commit()
+        await self.session.refresh(db_user)
+        return db_user.token_version
+
+    async def update_profile(self, user_id: str, full_name: Optional[str]) -> Optional[User]:
+        """Update display name for a user."""
+        db_user = await self.get_by_id(user_id)
+        if not db_user:
+            return None
+        db_user.full_name = full_name.strip() if full_name else None
+        await self.session.commit()
+        await self.session.refresh(db_user)
+        return db_user
+
+    async def update_preferences(self, user_id: str, updates: Dict[str, Any]) -> Optional[User]:
+        """Merge and persist user preferences JSON."""
+        db_user = await self.get_by_id(user_id)
+        if not db_user:
+            return None
+        current = dict(getattr(db_user, "preferences", None) or {})
+        for k, v in updates.items():
+            if v is not None:
+                current[k] = v
+        db_user.preferences = current
+        await self.session.commit()
+        await self.session.refresh(db_user)
+        return db_user
+
+    async def delete_user(self, user_id: str) -> bool:
+        """Delete user account and cascade delete owned records."""
+        db_user = await self.get_by_id(user_id)
+        if not db_user:
+            return False
+        await self.session.delete(db_user)
+        await self.session.commit()
+        return True
+
+    async def create_session(
+        self,
+        user_id: str,
+        device_name: str,
+        browser: str,
+        ip_address: str,
+    ) -> UserSession:
+        """Record a newly authenticated login session."""
+        sess = UserSession(
+            user_id=user_id,
+            device_name=device_name[:120],
+            browser=browser[:120],
+            ip_address=ip_address[:64],
+        )
+        self.session.add(sess)
+        await self.session.commit()
+        await self.session.refresh(sess)
+        return sess
+
+    async def get_session_by_id(self, session_id: str) -> Optional[UserSession]:
+        """Fetch a UserSession by UUID."""
+        return await self.session.get(UserSession, session_id)
+
+    async def list_active_sessions(self, user_id: str) -> List[UserSession]:
+        """List non-revoked login sessions for a user ordered newest first."""
+        stmt = (
+            select(UserSession)
+            .where(UserSession.user_id == user_id, UserSession.is_revoked.is_(False))
+            .order_by(UserSession.last_active_at.desc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def revoke_session(self, session_id: str, user_id: str) -> bool:
+        """Revoke an individual session only if owned by `user_id`."""
+        sess = await self.get_session_by_id(session_id)
+        if not sess or sess.user_id != user_id:
+            return False
+        sess.is_revoked = True
+        await self.session.commit()
+        return True
+
+    async def revoke_all_other_sessions(
+        self, user_id: str, keep_session_id: Optional[str] = None
+    ) -> None:
+        """Mark all sessions for `user_id` as revoked except `keep_session_id`."""
+        stmt = update(UserSession).where(
+            UserSession.user_id == user_id,
+            UserSession.is_revoked.is_(False),
+        )
+        if keep_session_id:
+            stmt = stmt.where(UserSession.id != keep_session_id)
+        stmt = stmt.values(is_revoked=True)
+        await self.session.execute(stmt)
+        await self.session.commit()
+

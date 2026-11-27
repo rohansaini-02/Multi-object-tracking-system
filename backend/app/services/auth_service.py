@@ -11,10 +11,45 @@ Architectural Role:
 - Generates stateless OAuth2 compatible JWT bearer tokens upon authentication.
 """
 
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
+from backend.app.core.cache import cache_manager
 from backend.app.core.security import get_password_hash, verify_password, create_access_token
 from backend.app.repositories.user_repository import UserRepository
 from backend.app.schemas.auth import UserCreate, Token, UserResponse
+
+
+def parse_user_agent(ua: Optional[str]) -> Tuple[str, str]:
+    """Parse raw User-Agent string into human-readable `(device_name, browser)`."""
+    raw = (ua or "").lower()
+    if "windows" in raw:
+        device = "Windows PC"
+    elif "mac os" in raw or "macintosh" in raw:
+        device = "Mac"
+    elif "iphone" in raw or "ipad" in raw:
+        device = "iOS Device"
+    elif "android" in raw:
+        device = "Android Device"
+    elif "linux" in raw:
+        device = "Linux Workstation"
+    else:
+        device = "Desktop / API Client"
+
+    if "edg/" in raw or "edge/" in raw:
+        browser = "Microsoft Edge"
+    elif "chrome/" in raw and "safari/" in raw:
+        browser = "Google Chrome"
+    elif "firefox/" in raw:
+        browser = "Mozilla Firefox"
+    elif "safari/" in raw:
+        browser = "Safari"
+    elif "httpx" in raw or "python" in raw or "testclient" in raw:
+        browser = "API / Test Client"
+    else:
+        browser = "Web Browser"
+
+    return device, browser
+
 
 
 class AuthService:
@@ -57,19 +92,15 @@ class AuthService:
         )
         return UserResponse.model_validate(user)
 
-    async def login(self, email: str, password: str) -> Token:
+    async def login(
+        self,
+        email: str,
+        password: str,
+        user_agent: Optional[str] = None,
+        ip_address: str = "127.0.0.1",
+    ) -> Token:
         """
-        Authenticate candidate credentials and issue a signed JWT access token.
-
-        Args:
-            email: User's registered email address string.
-            password: Candidate plain text password string.
-
-        Returns:
-            Token DTO containing JWT access token string and token type ('bearer').
-
-        Raises:
-            HTTPException 401 Unauthorized: If email is not found or password verification fails.
+        Authenticate candidate credentials, record a UserSession, and issue a signed JWT.
         """
         user = await self.user_repo.get_by_email(email)
         if not user or not user.hashed_password or not verify_password(password, user.hashed_password):
@@ -79,10 +110,27 @@ class AuthService:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        token_str = create_access_token(subject=user.id)
+        device_name, browser = parse_user_agent(user_agent)
+        sess = await self.user_repo.create_session(
+            user_id=user.id,
+            device_name=device_name,
+            browser=browser,
+            ip_address=ip_address,
+        )
+
+        token_str = create_access_token(
+            subject=user.id,
+            token_version=int(getattr(user, "token_version", 1) or 1),
+            session_id=sess.id,
+        )
         return Token(access_token=token_str, token_type="bearer")
 
-    async def login_with_google(self, credential: str) -> Token:
+    async def login_with_google(
+        self,
+        credential: str,
+        user_agent: Optional[str] = None,
+        ip_address: str = "127.0.0.1",
+    ) -> Token:
         """
         Verify Google ID token, upsert user account, and issue application JWT access token.
         """
@@ -126,5 +174,95 @@ class AuthService:
                 auth_provider="google",
             )
 
-        token_str = create_access_token(subject=user.id)
+        device_name, browser = parse_user_agent(user_agent)
+        sess = await self.user_repo.create_session(
+            user_id=user.id,
+            device_name=device_name,
+            browser=browser,
+            ip_address=ip_address,
+        )
+
+        token_str = create_access_token(
+            subject=user.id,
+            token_version=int(getattr(user, "token_version", 1) or 1),
+            session_id=sess.id,
+        )
         return Token(access_token=token_str, token_type="bearer")
+
+    async def change_password(self, user: Any, current_password: str, new_password: str) -> str:
+        """
+        Verify current password, update hashed password credentials, bump token_version
+        to revoke all other sessions, and return a fresh JWT for the current session.
+        """
+        db_user = await self.user_repo.get_by_id(user.id)
+        target_user = db_user if db_user is not None else user
+
+        if not target_user.hashed_password:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This account uses Google OAuth2 sign-in and does not have a local password.",
+            )
+        if not verify_password(current_password, target_user.hashed_password):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Incorrect current password.",
+            )
+        if current_password == new_password:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="New password must be different from your current password.",
+            )
+
+        new_hashed = get_password_hash(new_password)
+        updated_user = await self.user_repo.update_password(target_user, new_hashed)
+        # Write-Through & Pub/Sub cache invalidation across all pods
+        await cache_manager.invalidate_user(target_user.id)
+        return create_access_token(
+            subject=target_user.id,
+            token_version=int(getattr(updated_user, "token_version", 1) or 1),
+        )
+
+    async def revoke_all_sessions(
+        self,
+        user_id: str,
+        current_session_id: Optional[str] = None,
+    ) -> str:
+        """
+        Bump `token_version` to instantly invalidate all existing JWT sessions across
+        every device, mark older UserSession records revoked, and return a fresh JWT.
+        """
+        new_tv = await self.user_repo.increment_token_version(user_id)
+        await self.user_repo.revoke_all_other_sessions(user_id, keep_session_id=current_session_id)
+        await cache_manager.invalidate_user(user_id)
+        return create_access_token(
+            subject=user_id,
+            token_version=new_tv,
+            session_id=current_session_id,
+        )
+
+    async def update_profile(self, user_id: str, full_name: Optional[str]) -> UserResponse:
+        updated = await self.user_repo.update_profile(user_id, full_name)
+        if not updated:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        await cache_manager.invalidate_user(user_id)
+        return UserResponse.model_validate(updated)
+
+    async def update_preferences(self, user_id: str, prefs: Dict[str, Any]) -> UserResponse:
+        updated = await self.user_repo.update_preferences(user_id, prefs)
+        if not updated:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+        await cache_manager.invalidate_user(user_id)
+        return UserResponse.model_validate(updated)
+
+    async def delete_account(self, user: Any, password: Optional[str] = None) -> None:
+        db_user = await self.user_repo.get_by_id(user.id)
+        target_user = db_user if db_user is not None else user
+        if target_user.hashed_password:
+            if not password or not verify_password(password, target_user.hashed_password):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Incorrect password confirmation.",
+                )
+        await self.user_repo.delete_user(target_user.id)
+        await cache_manager.invalidate_user(target_user.id)
+

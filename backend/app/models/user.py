@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Optional, TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, String
+from sqlalchemy import Boolean, DateTime, Integer, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.database import Base
@@ -17,6 +17,7 @@ from backend.app.db.database import Base
 if TYPE_CHECKING:
     from backend.app.models.video import Video
     from backend.app.models.tracking_job import TrackingJob
+    from backend.app.models.user_session import UserSession
 
 
 class User(Base):
@@ -46,6 +47,8 @@ class User(Base):
     google_id: Mapped[Optional[str]] = mapped_column(String(255), unique=True, index=True, nullable=True)
     avatar_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    preferences: Mapped[Optional[dict]] = mapped_column(JSON, default=dict, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )
@@ -53,3 +56,4 @@ class User(Base):
     # Relationships
     videos: Mapped[List["Video"]] = relationship("Video", back_populates="user", cascade="all, delete-orphan")
     tracking_jobs: Mapped[List["TrackingJob"]] = relationship("TrackingJob", back_populates="user", cascade="all, delete-orphan")
+    sessions: Mapped[List["UserSession"]] = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")

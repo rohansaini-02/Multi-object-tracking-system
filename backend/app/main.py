@@ -8,13 +8,19 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 
 from backend.app.api.auth import router as auth_router
 from backend.app.api.benchmark import router as benchmark_router
+from backend.app.api.cctv import router as cctv_router
 from backend.app.api.health import router as health_router
 from backend.app.api.jobs import router as jobs_router
+from backend.app.api.live import router as live_router
+from backend.app.api.system import router as system_router
 from backend.app.api.video import router as video_router
+from backend.app.core.cache import cache_manager
 from backend.app.core.config import settings
+from backend.app.core.rate_limit import RateLimitMiddleware, rate_limiter
 from backend.app.db import database
 from backend.app.db.database import Base
 from backend.app.services.job_service import recover_orphaned_jobs
@@ -23,11 +29,39 @@ import backend.app.models as _models  # noqa: F401
 logger = logging.getLogger("uvicorn")
 
 
+async def _ensure_user_schema_columns(conn) -> None:
+    """Safely add `token_version` and `preferences` columns to existing `users` table if missing."""
+    url_str = str(conn.engine.url)
+    if "sqlite" in url_str:
+        res = await conn.execute(text("PRAGMA table_info(users)"))
+        cols = {row[1] for row in res.fetchall()}
+        if "token_version" not in cols:
+            await conn.execute(
+                text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+            )
+        if "preferences" not in cols:
+            await conn.execute(
+                text("ALTER TABLE users ADD COLUMN preferences JSON")
+            )
+    else:
+        await conn.execute(
+            text(
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1"
+            )
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS preferences JSON"
+            )
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
         async with database.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await _ensure_user_schema_columns(conn)
     except Exception as exc:
         url_str = str(database.engine.url)
         if "postgresql" in url_str or "asyncpg" in url_str:
@@ -39,6 +73,7 @@ async def lifespan(app: FastAPI):
             database.engine, database.AsyncSessionLocal = database.get_engine_and_sessionmaker(fallback_url)
             async with database.engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
+                await _ensure_user_schema_columns(conn)
         else:
             raise exc
 
@@ -55,7 +90,19 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("[JOB RECOVERY] Could not reconcile orphaned jobs: %s", exc)
 
+    # Start Redis Pub/Sub cache invalidation listener for cross-pod synchronization
+    try:
+        await cache_manager.start_pubsub_listener()
+    except Exception as exc:
+        logger.debug("[CACHE LIFESPAN] Could not start pubsub listener: %s", exc)
+
     yield
+
+    # Clean shutdown of cache background listeners
+    try:
+        await cache_manager.stop_pubsub_listener()
+    except Exception:
+        pass
 
 
 app = FastAPI(
@@ -66,7 +113,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Set up CORS middleware
+# Set up Enterprise Rate Limiting & Abuse Prevention Middleware
+app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
+
+# Set up CORS middleware (outermost wrapper)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -91,6 +141,10 @@ app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(video_router, prefix=settings.API_V1_STR)
 app.include_router(jobs_router, prefix=settings.API_V1_STR)
 app.include_router(benchmark_router, prefix=settings.API_V1_STR)
+app.include_router(live_router, prefix=settings.API_V1_STR)
+app.include_router(cctv_router, prefix=settings.API_V1_STR)
+app.include_router(system_router, prefix=settings.API_V1_STR)
+
 
 
 @app.get("/")
