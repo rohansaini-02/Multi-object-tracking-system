@@ -1,25 +1,14 @@
-import {
-  LayoutDashboard,
-  Eye,
-  UploadCloud,
-  BarChart3,
-  History,
-  Settings,
-  LogOut,
-  Star,
-  Cpu,
-  Crosshair
-} from 'lucide-react';
-
 export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
   const navItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'ingest', label: 'Upload Video', icon: UploadCloud },
-    { id: 'workspace', label: 'Tracking Viewer', icon: Eye, star: true },
-    { id: 'training', label: 'Model Training', icon: Cpu },
-    { id: 'benchmark', label: 'MOT17 Benchmark', icon: BarChart3 },
-    { id: 'history', label: 'History', icon: History },
-    { id: 'config', label: 'Settings', icon: Settings },
+    { id: 'dashboard', label: 'Dashboard' },
+    { id: 'live', label: 'Live Webcam MOT' },
+    { id: 'cctv', label: 'CCTV Live Tracking' },
+    { id: 'ingest', label: 'Upload Video' },
+    { id: 'workspace', label: 'Tracking Viewer' },
+    { id: 'training', label: 'Model Training' },
+    { id: 'benchmark', label: 'MOT17 Benchmark' },
+    { id: 'history', label: 'History' },
+    { id: 'config', label: 'Settings' },
   ];
 
   // Identity is derived from the authenticated session when one is available.
@@ -45,6 +34,8 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
       width: '240px',
       height: '100vh',
       backgroundColor: 'var(--bg-sidebar)',
+      backdropFilter: 'blur(20px)',
+      WebkitBackdropFilter: 'blur(20px)',
       borderRight: '1px solid var(--border-subtle)',
       display: 'flex',
       flexDirection: 'column',
@@ -62,7 +53,7 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
           alignItems: 'center',
           gap: '12px',
         }}>
-          {/* Logo icon box (not clickable) */}
+          {/* Logo monogram box (not clickable) */}
           <div style={{
             width: '32px',
             height: '32px',
@@ -72,13 +63,14 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            fontSize: '1rem',
+            fontSize: '0.72rem',
+            fontWeight: 800,
+            letterSpacing: '0.04em',
             color: 'var(--accent-cyan)',
-            boxShadow: '0 0 10px rgba(0, 229, 255, 0.2)',
             flexShrink: 0,
             userSelect: 'none',
           }}>
-            <Crosshair size={16} />
+            MT
           </div>
 
           {/* Only the text is clickable */}
@@ -157,7 +149,6 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
         <nav style={{ display: 'flex', flexDirection: 'column', gap: '4px', padding: '0 10px' }}>
           {navItems.map((item) => {
             const isActive = activePage === item.id;
-            const IconComponent = item.icon;
             return (
               <button
                 key={item.id}
@@ -165,7 +156,7 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  justify: 'space-between',
+                  justifyContent: 'space-between',
                   padding: '9px 12px',
                   borderRadius: '6px',
                   border: isActive ? '1px solid var(--border-cyan)' : '1px solid transparent',
@@ -181,26 +172,7 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
                 }}
                 className="nav-btn"
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <IconComponent size={16} />
-                  <span>{item.label}</span>
-                </div>
-                {item.star && (
-                  <Star size={12} fill="var(--accent-cyan)" color="var(--accent-cyan)" />
-                )}
-                {item.badge && (
-                  <span className="font-mono" style={{
-                    backgroundColor: 'rgba(245, 158, 11, 0.2)',
-                    color: 'var(--accent-amber)',
-                    border: '1px solid rgba(245, 158, 11, 0.4)',
-                    fontSize: '0.65rem',
-                    padding: '1px 6px',
-                    borderRadius: '4px',
-                    fontWeight: 700
-                  }}>
-                    {item.badge}
-                  </span>
-                )}
+                <span>{item.label}</span>
               </button>
             );
           })}
@@ -214,9 +186,34 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
         borderTop: '1px solid var(--border-subtle)',
         display: 'flex',
         alignItems: 'center',
-        justify: 'space-between'
+        justifyContent: 'space-between',
+        gap: '8px',
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div
+          role={user ? 'button' : undefined}
+          tabIndex={user ? 0 : undefined}
+          onClick={() => user && setActivePage?.('profile')}
+          onKeyDown={(e) => {
+            if (user && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              setActivePage?.('profile');
+            }
+          }}
+          title={user ? 'Open Profile & Change Password' : undefined}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            minWidth: 0,
+            flex: 1,
+            cursor: user ? 'pointer' : 'default',
+            padding: '5px 6px',
+            borderRadius: '6px',
+            backgroundColor: activePage === 'profile' ? 'var(--accent-cyan-bg)' : 'transparent',
+            border: activePage === 'profile' ? '1px solid var(--border-cyan)' : '1px solid transparent',
+            transition: 'background-color 0.15s ease, border-color 0.15s ease',
+          }}
+        >
           {user?.avatar_url || user?.picture ? (
             <img
               src={user.avatar_url || user.picture}
@@ -261,15 +258,18 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
           onClick={handleLogoutClick}
           title="Sign Out"
           style={{
-            background: 'none',
-            border: 'none',
-            color: 'var(--text-muted)',
+            background: 'rgba(255, 255, 255, 0.04)',
+            border: '1px solid var(--border-subtle)',
+            borderRadius: '6px',
+            color: 'var(--text-secondary)',
             cursor: 'pointer',
-            fontSize: '0.9rem',
-            padding: '4px'
+            fontSize: '0.72rem',
+            fontWeight: 600,
+            padding: '5px 9px',
+            flexShrink: 0,
           }}
         >
-          <LogOut size={16} />
+          Sign Out
         </button>
       </div>
     </aside>

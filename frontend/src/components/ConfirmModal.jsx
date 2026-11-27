@@ -1,18 +1,24 @@
 import React from 'react';
-import { AlertTriangle, Info } from 'lucide-react';
 
 export default function ConfirmModal({
   isOpen,
   title = 'Confirm Action',
   message = 'Are you sure you want to proceed?',
-  confirmText = 'Delete',
+  confirmText,
+  confirmLabel,
   cancelText = 'Cancel',
-  isDestructive = true,
-  isBusy = false,
+  isDestructive,
+  isDanger,
+  isBusy,
+  isLoading,
   onConfirm,
   onCancel,
 }) {
   if (!isOpen) return null;
+
+  const finalConfirmText = confirmLabel || confirmText || 'Delete';
+  const finalIsDestructive = isDanger !== undefined ? isDanger : (isDestructive !== undefined ? isDestructive : true);
+  const finalIsBusy = isLoading !== undefined ? isLoading : (isBusy !== undefined ? isBusy : false);
 
   return (
     <div
@@ -33,25 +39,19 @@ export default function ConfirmModal({
       onClick={onCancel}
     >
       <div
-        className="glass-card"
+        className="glass-card glass-card-elevated"
         style={{
           width: '100%',
           maxWidth: '440px',
           padding: '24px',
-          borderRadius: '12px',
-          border: isDestructive ? '1px solid rgba(244, 63, 94, 0.4)' : '1px solid var(--border-subtle)',
-          boxShadow: '0 20px 40px rgba(0, 0, 0, 0.6)',
-          backgroundColor: '#0c0f14',
+          borderRadius: '14px',
+          border: finalIsDestructive ? '1px solid rgba(244, 63, 94, 0.45)' : '1px solid var(--border-subtle)',
+          boxShadow: '0 24px 50px rgba(0, 0, 0, 0.88), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
-          {isDestructive ? (
-            <AlertTriangle size={20} color="var(--accent-rose)" />
-          ) : (
-            <Info size={20} color="var(--accent-cyan)" />
-          )}
-          <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+          <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: finalIsDestructive ? 'var(--accent-rose)' : 'var(--text-primary)' }}>
             {title}
           </h3>
         </div>
@@ -65,23 +65,23 @@ export default function ConfirmModal({
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={onCancel}
-            disabled={isBusy}
+            disabled={finalIsBusy}
             style={{ padding: '8px 16px' }}
           >
             {cancelText}
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${isDestructive ? 'btn-rose' : 'btn-cyan'}`}
+            className={`btn btn-sm ${finalIsDestructive ? 'btn-rose' : 'btn-cyan'}`}
             onClick={onConfirm}
-            disabled={isBusy}
+            disabled={finalIsBusy}
             style={{
               padding: '8px 18px',
-              backgroundColor: isDestructive ? 'var(--accent-rose)' : undefined,
+              backgroundColor: finalIsDestructive ? 'var(--accent-rose)' : undefined,
               color: '#fff',
             }}
           >
-            {isBusy ? 'Processing...' : confirmText}
+            {finalIsBusy ? 'Processing...' : finalConfirmText}
           </button>
         </div>
       </div>

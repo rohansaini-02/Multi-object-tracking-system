@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Clock } from 'lucide-react';
 import { getHealthApi } from '../api/client';
 
 const PAGE_TITLES = {
   dashboard: 'Tracking Dashboard',
+  live: 'Live Webcam Multi-Object Tracking',
+  cctv: 'CCTV & IP Camera Live Tracking',
   ingest: 'Upload & Configure',
   upload: 'Upload & Configure',
   workspace: 'Detection Workspace',
@@ -75,6 +76,8 @@ export default function TopHeader({ activePage = 'dashboard', setActivePage }) {
     <header style={{
       height: '44px',
       backgroundColor: 'var(--bg-header)',
+      backdropFilter: 'blur(20px)',
+      WebkitBackdropFilter: 'blur(20px)',
       borderBottom: '1px solid var(--border-subtle)',
       display: 'flex',
       alignItems: 'center',
@@ -140,8 +143,7 @@ export default function TopHeader({ activePage = 'dashboard', setActivePage }) {
 
         {/* UTC Real-time Clock */}
         <div className="font-mono" style={{ color: 'var(--text-secondary)', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <Clock size={13} color="var(--text-muted)" />
-          <span>UTC {utcTime || '—'}</span>
+          <span>UTC {utcTime || '--:--:--'}</span>
         </div>
       </div>
     </header>
