@@ -1,21 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import {
-  Film,
-  Activity,
-  CheckCircle2,
-  AlertTriangle,
-  Zap,
-  FileText,
-  Video,
-  Copy,
-  Trash2,
-  Lightbulb,
-  RotateCcw,
-  RefreshCw,
-} from 'lucide-react';
 import { getJobsApi, getVideosApi, getJobResultsApi, deleteJobApi } from '../api/client';
 import { formatRelativeTime } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
+import EditableVideoName from '../components/EditableVideoName';
 import AnalyticsCharts from '../components/AnalyticsCharts';
 
 export default function CommandCenter({ setActivePage, setSelectedJobId, onCloneJob }) {
@@ -185,14 +172,30 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
             Manage DeepSORT pipeline jobs, inspect tracking fidelity, and evaluate MOT17 benchmark sequences.
           </p>
         </div>
-        <button
-          onClick={() => setActivePage('ingest')}
-          className="btn btn-cyan"
-          style={{ padding: '12px 24px', fontSize: '0.9rem' }}
-        >
-          <span style={{ fontSize: '1.1rem' }}>+</span>
-          <span>New Tracking Job</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            onClick={() => setActivePage('live')}
+            className="btn btn-emerald"
+            style={{ padding: '12px 18px', fontSize: '0.9rem' }}
+          >
+            <span>Live Webcam MOT</span>
+          </button>
+          <button
+            onClick={() => setActivePage('cctv')}
+            className="btn btn-secondary"
+            style={{ padding: '12px 18px', fontSize: '0.9rem' }}
+          >
+            <span>CCTV Tracking</span>
+          </button>
+          <button
+            onClick={() => setActivePage('ingest')}
+            className="btn btn-cyan"
+            style={{ padding: '12px 24px', fontSize: '0.9rem' }}
+          >
+            <span style={{ fontSize: '1.1rem' }}>+</span>
+            <span>New Tracking Job</span>
+          </button>
+        </div>
       </div>
 
       {actionError && (
@@ -218,12 +221,11 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
         gap: '16px'
       }}>
         {/* Metric 1 */}
-        <div className="glass-card" style={{ padding: '20px' }}>
+        <div className="glass-card glass-card-interactive" style={{ padding: '20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
             <span className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', letterSpacing: '0.08em', fontWeight: 600 }}>
               VIDEOS UPLOADED
             </span>
-            <Film size={18} color="var(--accent-cyan)" />
           </div>
           <div className="font-mono" style={{ fontSize: '2.2rem', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.1, marginBottom: '8px' }}>
             {videos.length}
@@ -235,12 +237,11 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
         </div>
 
         {/* Metric 2 */}
-        <div className="glass-card" style={{ padding: '20px' }}>
+        <div className="glass-card glass-card-interactive" style={{ padding: '20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
             <span className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', letterSpacing: '0.08em', fontWeight: 600 }}>
               TRACKING RUNS
             </span>
-            <Activity size={18} color="var(--accent-cyan)" />
           </div>
           <div className="font-mono" style={{ fontSize: '2.2rem', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.1, marginBottom: '8px' }}>
             {jobs.length}
@@ -252,12 +253,11 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
         </div>
 
         {/* Metric 3 */}
-        <div className="glass-card" style={{ padding: '20px' }}>
+        <div className="glass-card glass-card-interactive" style={{ padding: '20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
             <span className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', letterSpacing: '0.08em', fontWeight: 600 }}>
               COMPLETED
             </span>
-            <CheckCircle2 size={18} color="var(--accent-emerald)" />
           </div>
           <div className="font-mono" style={{ fontSize: '2.2rem', fontWeight: 800, color: 'var(--accent-emerald)', lineHeight: 1.1, marginBottom: '8px' }}>
             {completedCount}
@@ -269,12 +269,11 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
         </div>
 
         {/* Metric 4 */}
-        <div className="glass-card" style={{ padding: '20px' }}>
+        <div className="glass-card glass-card-interactive" style={{ padding: '20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
             <span className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', letterSpacing: '0.08em', fontWeight: 600 }}>
               FAILED
             </span>
-            <AlertTriangle size={18} color="var(--accent-rose)" />
           </div>
           <div className="font-mono" style={{ fontSize: '2.2rem', fontWeight: 800, color: 'var(--accent-rose)', lineHeight: 1.1, marginBottom: '8px' }}>
             {failedCount}
@@ -337,17 +336,21 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
               if (active) handleActionClick(active);
             }}
           >
-            <Zap size={14} />
-            <span>View Live Processing Progress →</span>
+            <span>View Live Processing Progress</span>
           </button>
         </div>
       )}
 
       {/* Recent Tracking Jobs Table Container */}
-      <div className="glass-card" style={{ padding: '24px', marginTop: '8px' }}>
+      <div style={{
+        background: '#000000',
+        border: '1px solid var(--border-subtle)',
+        borderRadius: '8px',
+        padding: '24px',
+        marginTop: '8px',
+      }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <FileText size={18} color="var(--accent-cyan)" />
             <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
               Recent Tracking Jobs
             </h2>
@@ -356,8 +359,8 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
               <span className="badge badge-emerald font-mono" style={{ fontSize: '0.6rem' }}>● LIVE</span>
             )}
             {activeCount > 0 && (
-              <span className="badge badge-processing font-mono" style={{ fontSize: '0.6rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                <Zap size={10} /> {activeCount} TRACKING
+              <span className="badge badge-processing font-mono" style={{ fontSize: '0.6rem' }}>
+                {activeCount} TRACKING
               </span>
             )}
           </div>
@@ -365,9 +368,8 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
             <button
               className="btn btn-secondary btn-sm"
               onClick={loadTelemetry}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
-              <RefreshCw size={12} /> Refresh
+              Refresh
             </button>
           </div>
         </div>
@@ -405,8 +407,15 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
                 <tr key={job.id} style={{ borderBottom: '1px solid var(--border-subtle)', backgroundColor: '#000000', transition: 'background-color 0.15s ease' }}>
                   <td style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-primary)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Video size={15} color="var(--text-muted)" />
-                      <span className="font-mono" style={{ fontSize: '0.82rem' }}>{job.videoName}</span>
+                      <EditableVideoName
+                        videoId={job.videoId}
+                        name={job.videoName}
+                        onRenamed={(vidId, newName) =>
+                          setVideos((prev) =>
+                            prev.map((v) => (v.id === vidId ? { ...v, filename: newName } : v))
+                          )
+                        }
+                      />
                     </div>
                   </td>
                   <td style={{ padding: '14px 16px' }}>
@@ -423,8 +432,8 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
                           background: job.status === 'FAILED'
                             ? 'var(--accent-rose)'
                             : job.status === 'PROCESSING'
-                            ? 'linear-gradient(90deg, #00e5ff 0%, #38bdf8 50%, #00e5ff 100%)'
-                            : 'var(--accent-emerald)',
+                              ? 'linear-gradient(90deg, #00e5ff 0%, #38bdf8 50%, #00e5ff 100%)'
+                              : 'var(--accent-emerald)',
                           boxShadow: job.status === 'PROCESSING' ? '0 0 10px rgba(0, 229, 255, 0.6)' : 'none',
                           transition: 'width 0.4s ease'
                         }}></div>
@@ -451,12 +460,9 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
                         style={{ padding: '4px 10px', fontSize: '0.75rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                       >
                         {job.status === 'COMPLETED' ? (
-                          'View Results →'
+                          'View Results'
                         ) : job.status === 'PROCESSING' ? (
-                          <>
-                            <Zap size={12} />
-                            <span>View Live →</span>
-                          </>
+                          <span>View Live</span>
                         ) : (
                           'Error Log'
                         )}
@@ -464,10 +470,9 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
                       <button
                         onClick={() => handleCloneClick(job)}
                         className="btn btn-secondary btn-sm"
-                        style={{ padding: '4px 8px', fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                        style={{ padding: '4px 8px', fontSize: '0.72rem' }}
                         title="Clone parameters to new run"
                       >
-                        <Copy size={12} />
                         <span>Clone</span>
                       </button>
                       <button
@@ -479,13 +484,10 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
                           backgroundColor: 'rgba(244, 63, 94, 0.1)',
                           borderColor: 'rgba(244, 63, 94, 0.3)',
                           color: 'var(--accent-rose)',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
                         }}
                         title="Delete run and artifacts"
                       >
-                        <Trash2 size={13} />
+                        Delete
                       </button>
                     </div>
                   </td>
@@ -532,15 +534,12 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
             flexDirection: 'column',
             gap: '16px'
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <AlertTriangle size={24} color="var(--accent-rose)" />
-              <div>
-                <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--text-primary)' }}>
-                  Tracking Run Diagnostics
-                </h3>
-                <div className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--accent-rose)' }}>
-                  RUN ID: {errorTarget.id}
-                </div>
+            <div>
+              <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                Tracking Run Diagnostics
+              </h3>
+              <div className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--accent-rose)' }}>
+                RUN ID: {errorTarget.id}
               </div>
             </div>
 
@@ -581,11 +580,7 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
               fontSize: '0.75rem',
               color: 'var(--text-secondary)',
               lineHeight: 1.4,
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: '8px'
             }}>
-              <Lightbulb size={16} color="var(--accent-cyan)" style={{ flexShrink: 0, marginTop: '2px' }} />
               <div>
                 <strong style={{ color: 'var(--accent-cyan)' }}>Tip:</strong> If using <code style={{ color: 'var(--accent-cyan)' }}>uvicorn --reload</code>, run with <code style={{ color: 'var(--accent-cyan)' }}>--reload-dir backend --reload-dir ml</code> to prevent upload events from restarting active jobs.
               </div>
@@ -600,14 +595,12 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
               </button>
               <button
                 className="btn btn-cyan btn-sm"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                 onClick={() => {
                   const target = errorTarget;
                   setErrorTarget(null);
                   handleCloneClick(target);
                 }}
               >
-                <RotateCcw size={13} />
                 <span>Clone & Re-run Job</span>
               </button>
             </div>

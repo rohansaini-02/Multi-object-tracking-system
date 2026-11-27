@@ -5,7 +5,8 @@ import {
   runBenchmarkApi,
 } from '../api/client';
 import { formatPercent } from '../utils/format';
-import { Play, Loader2, BarChart2 } from 'lucide-react';
+import RateLimitToggle from '../components/RateLimitToggle';
+
 
 export default function MOT17Benchmark() {
   const [sequencePayload, setSequencePayload] = useState(null);
@@ -101,7 +102,7 @@ export default function MOT17Benchmark() {
         resultsFile: sequence.results_file || null,
       });
       setRunMessage(
-        `${sequence.sequence_id} evaluated — MOTA ${formatPercent(metrics.mota)}, IDF1 ${formatPercent(metrics.idf1)}.`
+        `${sequence.sequence_id} evaluated: MOTA ${formatPercent(metrics.mota)}, IDF1 ${formatPercent(metrics.idf1)}.`
       );
       await loadBenchmark();
     } catch (err) {
@@ -137,7 +138,7 @@ export default function MOT17Benchmark() {
     setRunMessage(
       failures.length === 0
         ? `Evaluated ${evaluable.length} sequence(s).`
-        : `Completed with errors — ${failures.join(' | ')}`
+        : `Completed with errors: ${failures.join(' | ')}`
     );
   };
 
@@ -150,11 +151,11 @@ export default function MOT17Benchmark() {
         { label: 'RECALL', value: formatPercent(aggregate.recall), sub: 'Detection recall (TP/TP+FN)', color: 'var(--accent-emerald)' },
       ]
     : [
-        { label: 'MOTA', value: '—', sub: 'Multi-Object Tracking Accuracy', color: 'var(--accent-cyan)' },
-        { label: 'IDF1', value: '—', sub: 'Identity Matching Score', color: 'var(--accent-cyan)' },
-        { label: 'ID SWITCHES', value: '—', sub: "Times an object's ID changed", color: 'var(--accent-amber)' },
-        { label: 'PRECISION', value: '—', sub: 'Detection precision (TP/TP+FP)', color: 'var(--accent-emerald)' },
-        { label: 'RECALL', value: '—', sub: 'Detection recall (TP/TP+FN)', color: 'var(--accent-emerald)' },
+        { label: 'MOTA', value: '--', sub: 'Multi-Object Tracking Accuracy', color: 'var(--accent-cyan)' },
+        { label: 'IDF1', value: '--', sub: 'Identity Matching Score', color: 'var(--accent-cyan)' },
+        { label: 'ID SWITCHES', value: '--', sub: "Times an object's ID changed", color: 'var(--accent-amber)' },
+        { label: 'PRECISION', value: '--', sub: 'Detection precision (TP/TP+FP)', color: 'var(--accent-emerald)' },
+        { label: 'RECALL', value: '--', sub: 'Detection recall (TP/TP+FN)', color: 'var(--accent-emerald)' },
       ];
 
   return (
@@ -183,19 +184,18 @@ export default function MOT17Benchmark() {
               disabled={isRunningAll}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
-              {isRunningAll ? (
-                <>
-                  <Loader2 size={13} className="spin" /> Running...
-                </>
-              ) : (
-                <>
-                  <Play size={13} /> Run All Tests
-                </>
-              )}
+              {isRunningAll ? 'Running...' : 'Run All Tests'}
             </button>
           </div>
         </div>
       </div>
+
+      {/* Benchmark Rate Limit Toggle & Notice */}
+      <RateLimitToggle
+        ruleId="benchmark_runs"
+        compact={true}
+        customNotice="MOT17 Benchmark Suite: You can only execute 2 benchmark runs within 10 minutes."
+      />
 
       {loadError && (
         <div
@@ -225,7 +225,7 @@ export default function MOT17Benchmark() {
             padding: '10px 14px',
           }}
         >
-          MOT17 dataset not found at {sequencePayload.mot17_dir} — {catalog.length} catalogue sequences are known but none are installed, so no ground truth can be scored.
+          MOT17 dataset not found at {sequencePayload.mot17_dir}. {catalog.length} catalogue sequences are known but none are installed, so no ground truth can be scored.
         </div>
       )}
 
@@ -236,7 +236,7 @@ export default function MOT17Benchmark() {
         gap: '12px'
       }}>
         {metricCards.map((m, idx) => (
-          <div key={idx} className="glass-card" style={{ padding: '16px' }}>
+          <div key={idx} className="glass-card glass-card-interactive" style={{ padding: '16px' }}>
             <div className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)', letterSpacing: '0.08em', marginBottom: '4px' }}>
               {m.label}
             </div>
@@ -254,7 +254,6 @@ export default function MOT17Benchmark() {
       <div className="glass-card" style={{ padding: '20px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <BarChart2 size={18} color="var(--accent-cyan)" />
             <h2 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-primary)' }}>
               Test Video Results
             </h2>
@@ -315,45 +314,38 @@ export default function MOT17Benchmark() {
                       </div>
                     </td>
                     <td className="font-mono" style={{ padding: '12px', fontWeight: 700, color: 'var(--accent-cyan)' }}>
-                      {metric ? formatPercent(metric.mota) : '—'}
+                      {metric ? formatPercent(metric.mota) : '--'}
                     </td>
                     <td className="font-mono" style={{ padding: '12px', color: 'var(--text-primary)' }}>
-                      {metric ? formatPercent(metric.idf1) : '—'}
+                      {metric ? formatPercent(metric.idf1) : '--'}
                     </td>
                     <td className="font-mono" style={{ padding: '12px', color: 'var(--text-secondary)' }}>
-                      {metric ? formatPercent(metric.precision) : '—'}
+                      {metric ? formatPercent(metric.precision) : '--'}
                     </td>
                     <td className="font-mono" style={{ padding: '12px', color: 'var(--text-secondary)' }}>
-                      {metric ? formatPercent(metric.recall) : '—'}
+                      {metric ? formatPercent(metric.recall) : '--'}
                     </td>
                     <td className="font-mono" style={{ padding: '12px', color: 'var(--accent-amber)', fontWeight: 700 }}>
-                      {metric ? metric.num_switches : '—'}
+                      {metric ? metric.num_switches : '--'}
                     </td>
                     <td className="font-mono" style={{ padding: '12px', color: 'var(--accent-emerald)' }}>
-                      {metric ? metric.mostly_tracked : '—'}
+                      {metric ? metric.mostly_tracked : '--'}
                     </td>
                     <td className="font-mono" style={{ padding: '12px', color: 'var(--accent-rose)' }}>
-                      {metric ? metric.mostly_lost : '—'}
+                      {metric ? metric.mostly_lost : '--'}
                     </td>
                     <td style={{ padding: '12px', textAlign: 'right' }}>
                       <button
                         onClick={() => runEvaluation(seq)}
                         disabled={isRunning || isRunningAll}
                         className="btn btn-cyan btn-sm"
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                         title={
                           seq.gt_available
                             ? 'Evaluate this sequence against its ground truth'
                             : 'Ground truth annotations are not installed for this sequence'
                         }
                       >
-                        {isRunning ? (
-                          <>
-                            <Loader2 size={12} className="spin" /> Evaluating...
-                          </>
-                        ) : (
-                          'Evaluate →'
-                        )}
+                        {isRunning ? 'Evaluating...' : 'Evaluate'}
                       </button>
                     </td>
                   </tr>
@@ -385,13 +377,13 @@ export default function MOT17Benchmark() {
       {sequences.length > 0 && (
         <div style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(3, 1fr)',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))',
           gap: '16px'
         }}>
           {sequences.slice(0, 3).map((seq) => {
             const metric = latestBySequence.get(seq.sequence_id);
             return (
-              <div key={seq.sequence_id} className="glass-card" style={{ overflow: 'hidden' }}>
+              <div key={seq.sequence_id} className="glass-card glass-card-interactive" style={{ overflow: 'hidden' }}>
                 <div style={{
                   height: '140px',
                   background: 'linear-gradient(180deg, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.85) 100%), #050505',

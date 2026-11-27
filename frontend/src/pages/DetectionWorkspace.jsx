@@ -1,23 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Tag,
-  TrendingUp,
-  Flame,
-  CheckSquare,
-  Square,
-  Zap,
-  AlertTriangle,
-  RotateCcw,
-  Copy,
-  Play,
-  Pause,
-  Download,
-  FileText,
-  Trash2,
-  Loader2,
-  Check,
-} from 'lucide-react';
-import {
   API_BASE_URL,
   BACKEND_BASE_URL,
   authHeaders,
@@ -28,6 +10,7 @@ import {
   getVideosApi,
   downloadJobArtifactApi,
   deleteJobApi,
+  createJobApi,
 } from '../api/client';
 import { formatDateTime } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
@@ -48,7 +31,7 @@ const STATUS_BADGE = {
   FAILED: 'badge badge-failed',
 };
 
-export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, onCloneJob, setActivePage }) {
+export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, uploadedVideoUrl, onCloneJob, setActivePage }) {
   /* ----------------------------- server state ---------------------------- */
   const [job, setJob] = useState(null);
   const [results, setResults] = useState(null);
@@ -59,6 +42,7 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
   const [loadError, setLoadError] = useState(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
 
   /* ---------------------------- playback state ---------------------------- */
   const [isPlaying, setIsPlaying] = useState(false);
@@ -78,6 +62,10 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
   });
   const [hiddenTracks, setHiddenTracks] = useState(() => new Set());
   const [selectedTrackId, setSelectedTrackId] = useState(null);
+  const [trackSearch, setTrackSearch] = useState('');
+  const [classFilter, setClassFilter] = useState('ALL');
+  const [showAllTracks, setShowAllTracks] = useState(false);
+  const [videoDuration, setVideoDuration] = useState(0);
 
   /* --------------------------- download state ---------------------------- */
   const [downloadState, setDownloadState] = useState({});
@@ -215,20 +203,83 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
     };
   }, [jobId]);
 
+  const handleDirectRetry = async () => {
+    const vId = job?.video_id || videoMeta?.id;
+    if (!vId) {
+      if (onCloneJob) {
+        onCloneJob({
+          videoId: job?.video_id,
+          videoName: videoMeta?.filename,
+          confThreshold: jobConfig?.conf_threshold ?? 0.25,
+          cosineDist: jobConfig?.max_cosine_distance ?? 0.20,
+          maxAge: jobConfig?.max_age ?? 30,
+          nInit: jobConfig?.n_init ?? 1,
+        });
+      }
+      return;
+    }
+
+    setIsRetrying(true);
+    try {
+      const newJob = await createJobApi({
+        videoId: vId,
+        confThreshold: jobConfig?.conf_threshold ?? 0.25,
+        cosineDist: jobConfig?.max_cosine_distance ?? 0.20,
+        maxAge: jobConfig?.max_age ?? 30,
+        nInit: jobConfig?.n_init ?? 1,
+        reidWeights: jobConfig?.reid_weights,
+        targetClasses: jobConfig?.target_classes,
+      });
+
+      if (setSelectedJobId) {
+        setSelectedJobId(newJob.id);
+      }
+      setResolvedJobId(newJob.id);
+      setJob(newJob);
+      setResults(null);
+      setFrameData(null);
+      setLoadError(null);
+    } catch (err) {
+      console.error('Failed to direct retry job:', err);
+      if (onCloneJob) {
+        onCloneJob({
+          videoId: vId,
+          videoName: videoMeta?.filename,
+          confThreshold: jobConfig?.conf_threshold ?? 0.25,
+          cosineDist: jobConfig?.max_cosine_distance ?? 0.20,
+          maxAge: jobConfig?.max_age ?? 30,
+          nInit: jobConfig?.n_init ?? 1,
+        });
+      }
+    } finally {
+      setIsRetrying(false);
+    }
+  };
+
   /* ============================ derived values ============================ */
+  const resolveMediaUrl = (url) => {
+    if (!url) return null;
+    if (url.startsWith('http://') || url.startsWith('https://')) return url;
+    return `${BACKEND_BASE_URL}${url}`;
+  };
+
+  // Prioritize direct Cloudflare R2 pre-signed URL or static mount URL for zero-lag HTTP 206 seeking
   const cleanSourceUrl =
+    resolveMediaUrl(results?.source_video_url) ||
     sourceVideoUrl ||
-    (results?.source_video_url ? `${BACKEND_BASE_URL}${results.source_video_url}` : null) ||
     uploadedVideoUrl ||
     null;
 
   const annotatedVideoUrl =
     results && results.annotated_video_available && results.annotated_video_url
-      ? `${BACKEND_BASE_URL}${results.annotated_video_url}`
+      ? resolveMediaUrl(results.annotated_video_url)
       : null;
 
   const isPreRendered = viewMode === 'rendered' && Boolean(annotatedVideoUrl);
-  const activeVideoSrc = isPreRendered ? annotatedVideoUrl : (cleanSourceUrl || annotatedVideoUrl || null);
+  // In interactive mode, prefer clean source video so canvas can isolate selected targets cleanly
+  const activeVideoSrc = isPreRendered
+    ? annotatedVideoUrl
+    : (cleanSourceUrl || (!results ? annotatedVideoUrl : null));
 
   const frameMap = useMemo(() => {
     const frames = frameData?.frames;
@@ -248,6 +299,39 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
     Number(videoMeta?.frame_count) ||
     0;
 
+  // Ultra-accurate effective FPS calculation with video duration fallback
+  const effectiveFps = useMemo(() => {
+    if (sourceFps > 0) return sourceFps;
+    if (totalFrames > 0 && videoDuration > 0) {
+      const calc = totalFrames / videoDuration;
+      if (calc >= 5 && calc <= 120) return calc;
+    }
+    return 30.0;
+  }, [sourceFps, totalFrames, videoDuration]);
+
+  // Exact lookup: numeric track_id -> array of frame numbers where this ID was detected
+  const trackFrameLookup = useMemo(() => {
+    const lookup = new Map();
+    if (frameMap) {
+      for (const [fKey, dets] of Object.entries(frameMap)) {
+        const frameNum = Number(fKey);
+        if (Array.isArray(dets)) {
+          dets.forEach((d) => {
+            const tid = Number(d.track_id);
+            if (!lookup.has(tid)) {
+              lookup.set(tid, []);
+            }
+            lookup.get(tid).push(frameNum);
+          });
+        }
+      }
+      for (const frames of lookup.values()) {
+        frames.sort((a, b) => a - b);
+      }
+    }
+    return lookup;
+  }, [frameMap]);
+
   /* Full per-identity statistics derived from the real MOT frame payload. */
   const trackList = useMemo(() => {
     const frameKeys = Object.keys(frameMap);
@@ -256,13 +340,26 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
       frameKeys.forEach((key) => {
         const frame = Number(key);
         (frameMap[frame] || []).forEach((det) => {
-          let entry = map.get(det.track_id);
+          const tid = Number(det.track_id);
+          let entry = map.get(tid);
           if (!entry) {
-            entry = { track_id: det.track_id, frames: 0, confSum: 0, first: frame, last: frame };
-            map.set(det.track_id, entry);
+            entry = {
+              track_id: tid,
+              class_id: det.class_id ?? 0,
+              class_name: det.class_name || 'person',
+              frames: 0,
+              confSum: 0,
+              first: frame,
+              last: frame,
+            };
+            map.set(tid, entry);
           }
           entry.frames += 1;
           entry.confSum += det.confidence;
+          if (det.class_name && det.class_name !== 'person') {
+            entry.class_name = det.class_name;
+            entry.class_id = det.class_id ?? entry.class_id;
+          }
           entry.first = Math.min(entry.first, frame);
           entry.last = Math.max(entry.last, frame);
         });
@@ -270,6 +367,8 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
       return Array.from(map.values())
         .map((entry) => ({
           track_id: entry.track_id,
+          class_id: entry.class_id,
+          class_name: entry.class_name,
           frames: entry.frames,
           avg_confidence: entry.frames ? entry.confSum / entry.frames : 0,
           first: entry.first,
@@ -279,7 +378,9 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
     }
 
     return (results?.tracks || []).map((track) => ({
-      track_id: track.track_id,
+      track_id: Number(track.track_id),
+      class_id: track.class_id ?? 0,
+      class_name: track.class_name || 'person',
       frames: track.frames,
       avg_confidence: track.avg_confidence,
       first: track.first_frame,
@@ -287,17 +388,8 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
     }));
   }, [frameMap, results]);
 
-  useEffect(() => {
-    let active = true;
-    if (selectedTrackId === null && trackList.length > 0) {
-      Promise.resolve().then(() => {
-        if (active) setSelectedTrackId(trackList[0].track_id);
-      });
-    }
-    return () => {
-      active = false;
-    };
-  }, [trackList, selectedTrackId]);
+  // On initial load, keep selectedTrackId as null so that all tracked objects
+  // are visible simultaneously. Clicking any identity card enters Solo Target Tracking Mode.
 
   const currentDetections = useMemo(
     () => frameMap[currentFrame] || [],
@@ -316,7 +408,23 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
     return { active, fresh, lost };
   }, [currentDetections, trackList, currentFrame]);
 
-  const selectedTrack = trackList.find((track) => track.track_id === selectedTrackId) || null;
+  const selectedTrack = trackList.find((track) => Number(track.track_id) === Number(selectedTrackId)) || null;
+
+  // Selected track's full detection timeline
+  const selectedTrackFrames = useMemo(() => {
+    if (selectedTrackId === null) return [];
+    return trackFrameLookup.get(Number(selectedTrackId)) || [];
+  }, [selectedTrackId, trackFrameLookup]);
+
+  const prevFrameForSelected = useMemo(() => {
+    const past = selectedTrackFrames.filter((f) => f < currentFrame);
+    return past.length > 0 ? past[past.length - 1] : null;
+  }, [selectedTrackFrames, currentFrame]);
+
+  const nextFrameForSelected = useMemo(() => {
+    const future = selectedTrackFrames.filter((f) => f > currentFrame);
+    return future.length > 0 ? future[0] : null;
+  }, [selectedTrackFrames, currentFrame]);
 
   /* ============================= canvas overlay =========================== */
   const drawOverlay = useCallback(() => {
@@ -350,11 +458,11 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
     const offsetX = (bounds.width - videoWidth * scale) / 2;
     const offsetY = (bounds.height - videoHeight * scale) / 2;
 
-    // MOT frame ids are 1-based: the frame displayed at video time t is
-    // floor(t * fps) + 1. Rounding instead of flooring shifts the overlay up
-    // to half a frame forward, so every box is drawn on the wrong frame.
-    const frameNumber = sourceFps
-      ? Math.floor(video.currentTime * sourceFps) + 1
+    // MOT frame ids are 1-based: the frame displayed at video time t is floor(t * fps) + 1.
+    // When paused (after jumping or scrubbing), currentFrame is the exact, authoritative frame.
+    // When actively playing, synchronize frameNumber with video.currentTime.
+    const frameNumber = isPlaying && effectiveFps > 0
+      ? Math.max(1, Math.min(totalFrames || Number.MAX_SAFE_INTEGER, Math.floor(video.currentTime * effectiveFps) + 1))
       : currentFrame;
     const detections = frameMap[frameNumber] || [];
 
@@ -362,12 +470,13 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
     if (isPreRendered) return;
 
     // Motion path of the selected identity.
-    if (overlays.trajectory && selectedTrackId !== null) {
+    if ((overlays.trajectory || selectedTrackId !== null) && selectedTrackId !== null) {
       const points = [];
-      for (let frame = frameNumber - 1; frame >= Math.max(1, frameNumber - 60); frame -= 1) {
+      const startF = Math.max(1, frameNumber - 90);
+      for (let frame = startF; frame <= frameNumber; frame += 1) {
         const list = frameMap[frame];
         if (!list) continue;
-        const det = list.find((item) => item.track_id === selectedTrackId);
+        const det = list.find((item) => Number(item.track_id) === Number(selectedTrackId));
         if (det) {
           points.push([
             offsetX + (det.x1 + det.w / 2) * scale,
@@ -375,12 +484,11 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
           ]);
         }
       }
-      points.reverse();
       if (points.length > 1) {
         ctx.save();
         ctx.strokeStyle = trackColor(selectedTrackId);
-        ctx.lineWidth = 2;
-        ctx.setLineDash([5, 5]);
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([4, 4]);
         ctx.beginPath();
         ctx.moveTo(points[0][0], points[0][1]);
         points.slice(1).forEach((point) => ctx.lineTo(point[0], point[1]));
@@ -407,6 +515,7 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
 
         for (let j = 0; j < list.length; j += 1) {
           const det = list[j];
+          if (selectedTrackId !== null && Number(det.track_id) !== Number(selectedTrackId)) continue;
           if (hiddenTracks.has(det.track_id)) continue;
 
           const cx = offsetX + (det.x1 + det.w / 2) * scale;
@@ -433,38 +542,78 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
 
     if (!shouldDrawBoxes && !shouldDrawLabels) return;
 
+    const soloMode = selectedTrackId !== null;
+
     detections.forEach((det) => {
-      if (hiddenTracks.has(det.track_id)) return;
+      const isSelected = soloMode && Number(det.track_id) === Number(selectedTrackId);
+
+      // Solo Target Tracking: When an object is selected, hide all other objects so only the selected object's bounding box remains visible
+      if (soloMode && !isSelected) return;
+
+      if (hiddenTracks.has(det.track_id) && !isSelected) return;
 
       const x = offsetX + det.x1 * scale;
       const y = offsetY + det.y1 * scale;
       const width = Math.max(2, det.w * scale);
       const height = Math.max(2, det.h * scale);
       const color = trackColor(det.track_id);
-      const isSelected = det.track_id === selectedTrackId;
 
-      if (shouldDrawBoxes) {
+      if (shouldDrawBoxes || isSelected) {
         ctx.save();
-        ctx.strokeStyle = color;
+        ctx.strokeStyle = isSelected ? '#00e5ff' : color;
         ctx.lineWidth = isSelected ? 3 : 2;
-        ctx.shadowColor = color;
-        ctx.shadowBlur = isSelected ? 14 : 6;
+        ctx.shadowColor = isSelected ? '#00e5ff' : color;
+        ctx.shadowBlur = isSelected ? 16 : 6;
         ctx.strokeRect(x, y, width, height);
+
+        // Tactical HUD corner reticles for selected object
+        if (isSelected) {
+          const corner = Math.max(6, Math.min(14, width * 0.25, height * 0.25));
+          ctx.strokeStyle = '#00e5ff';
+          ctx.lineWidth = 3;
+          ctx.shadowBlur = 10;
+          // Top-left
+          ctx.beginPath();
+          ctx.moveTo(x - 2, y + corner);
+          ctx.lineTo(x - 2, y - 2);
+          ctx.lineTo(x + corner, y - 2);
+          ctx.stroke();
+          // Top-right
+          ctx.beginPath();
+          ctx.moveTo(x + width + 2 - corner, y - 2);
+          ctx.lineTo(x + width + 2, y - 2);
+          ctx.lineTo(x + width + 2, y + corner);
+          ctx.stroke();
+          // Bottom-left
+          ctx.beginPath();
+          ctx.moveTo(x - 2, y + height + 2 - corner);
+          ctx.lineTo(x - 2, y + height + 2);
+          ctx.lineTo(x + corner, y + height + 2);
+          ctx.stroke();
+          // Bottom-right
+          ctx.beginPath();
+          ctx.moveTo(x + width + 2 - corner, y + height + 2);
+          ctx.lineTo(x + width + 2, y + height + 2);
+          ctx.lineTo(x + width + 2, y + height + 2 - corner);
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
-      if (shouldDrawLabels) {
+      if (shouldDrawLabels || isSelected) {
         const parts = [];
-        if (overlays.trackIds) parts.push(`#${det.track_id}`);
+        const cname = (det.class_name || 'person').toUpperCase();
+        if (overlays.trackIds || isSelected) parts.push(`#${det.track_id} ${cname}`);
         if (overlays.confidence) parts.push(`${Math.round(det.confidence * 100)}%`);
+        if (isSelected) parts.push('LOCKED');
         const label = parts.join(' ');
         if (label) {
           ctx.save();
-          ctx.font = '600 11px "JetBrains Mono", monospace';
+          ctx.font = isSelected ? '700 12px "JetBrains Mono", monospace' : '600 11px "JetBrains Mono", monospace';
           const textWidth = ctx.measureText(label).width;
-          const textHeight = 15;
-          const labelY = y - textHeight - 2 < 0 ? y : y - textHeight - 2;
-          ctx.fillStyle = color;
+          const textHeight = 16;
+          const labelY = y - textHeight - 3 < 0 ? y : y - textHeight - 3;
+          ctx.fillStyle = isSelected ? '#00e5ff' : color;
           ctx.fillRect(x, labelY, textWidth + 8, textHeight);
           ctx.fillStyle = '#040D14';
           ctx.fillText(label, x + 4, labelY + textHeight - 4);
@@ -472,7 +621,7 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
         }
       }
     });
-  }, [frameMap, sourceFps, currentFrame, overlays, hiddenTracks, selectedTrackId, isPreRendered, isPlaying]);
+  }, [frameMap, effectiveFps, currentFrame, overlays, hiddenTracks, selectedTrackId, isPreRendered, isPlaying, totalFrames]);
 
   /* Animation loop: keeps the overlay aligned with the playing video. */
   useEffect(() => {
@@ -482,10 +631,10 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
       if (!running) return;
 
       const video = videoRef.current;
-      if (video && !video.paused && sourceFps > 0 && video.duration) {
+      if (video && !video.paused && effectiveFps > 0 && video.duration) {
         const frameNumber = Math.max(
           1,
-          Math.min(totalFrames || Number.MAX_SAFE_INTEGER, Math.floor(video.currentTime * sourceFps) + 1)
+          Math.min(totalFrames || Number.MAX_SAFE_INTEGER, Math.floor(video.currentTime * effectiveFps) + 1)
         );
         setCurrentFrame((prev) => (prev === frameNumber ? prev : frameNumber));
       }
@@ -500,7 +649,7 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
       running = false;
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     };
-  }, [drawOverlay, sourceFps, totalFrames]);
+  }, [drawOverlay, effectiveFps, totalFrames]);
 
   /* =========================== playback controls ========================== */
   const handlePlayPause = () => {
@@ -522,27 +671,29 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
 
   const handleFrameStep = (delta) => {
     const video = videoRef.current;
-    const fps = sourceFps || 30;
+    const fps = effectiveFps > 0 ? effectiveFps : 30;
     const nextFrame = Math.min(totalFrames || 1, Math.max(1, currentFrame + delta));
 
     setCurrentFrame(nextFrame);
     if (video) {
       video.pause();
       setIsPlaying(false);
-      video.currentTime = (nextFrame - 1) / fps;
+      video.currentTime = Math.max(0, (nextFrame - 0.5) / fps);
     }
   };
 
   const handleScrubberChange = (val) => {
-    const fps = sourceFps || 30;
+    const fps = effectiveFps > 0 ? effectiveFps : 30;
     setCurrentFrame(val);
     const video = videoRef.current;
-    if (video) video.currentTime = (val - 1) / fps;
+    if (video) {
+      video.currentTime = Math.max(0, (val - 0.5) / fps);
+    }
   };
 
   const formatTime = (frame) => {
-    const fps = sourceFps || 30;
-    const totalSeconds = (frame - 1) / fps;
+    const fps = effectiveFps > 0 ? effectiveFps : 30;
+    const totalSeconds = Math.max(0, (frame - 0.5) / fps);
     const mins = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
     const secs = String(Math.floor(totalSeconds % 60)).padStart(2, '0');
     const ms = String(Math.floor((totalSeconds % 1) * 100)).padStart(2, '0');
@@ -584,14 +735,136 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
     });
   };
 
+  // Jump to an exact frame with 100% mathematical certainty that the object exists on that frame.
+  // When preferredFrame is null (e.g. clicking an object ID), it automatically jumps to the FIRST frame the object appears.
+  const jumpToTrack = (trackId, preferredFrame = null) => {
+    const numericTrackId = Number(trackId);
+    setSelectedTrackId(numericTrackId);
+
+    // Auto-switch to interactive overlay mode if on pre-rendered video so highlight reticle is shown
+    if (viewMode === 'rendered') {
+      setViewMode('interactive');
+    }
+
+    const availableFrames = trackFrameLookup.get(numericTrackId) || [];
+    const targetTrack = trackList.find((t) => Number(t.track_id) === numericTrackId);
+
+    let targetFrame = null;
+
+    if (availableFrames.length > 0) {
+      if (preferredFrame !== null && preferredFrame !== undefined) {
+        // Explicit frame requested (e.g. Next, Prev, Last, Nearest step buttons)
+        if (availableFrames.includes(Number(preferredFrame))) {
+          targetFrame = Number(preferredFrame);
+        } else {
+          const pref = Number(preferredFrame);
+          targetFrame = availableFrames.reduce((prev, curr) =>
+            Math.abs(curr - pref) < Math.abs(prev - pref) ? curr : prev
+          );
+        }
+      } else {
+        // REQUIREMENT: Automatically jump to the frame where that object FIRST appears!
+        targetFrame = availableFrames[0];
+      }
+    } else if (targetTrack?.first) {
+      targetFrame = targetTrack.first;
+    } else if (preferredFrame !== null && preferredFrame !== undefined) {
+      targetFrame = Number(preferredFrame);
+    }
+
+    if (targetFrame && targetFrame >= 1) {
+      const fps = effectiveFps > 0 ? effectiveFps : 30;
+      setCurrentFrame(targetFrame);
+
+      const video = videoRef.current;
+      if (video) {
+        video.pause();
+        setIsPlaying(false);
+        // CRITICAL: Seek to the frame MIDPOINT (targetFrame - 0.5) / fps.
+        // Seeking to (targetFrame - 1) / fps hits the knife-edge lower boundary where
+        // decoder PTS jitter or IEEE-754 precision drops into frame (targetFrame - 1).
+        // (targetFrame - 0.5) gives a rock-solid +/- 50% frame safety buffer!
+        const targetTime = Math.max(0, (targetFrame - 0.5) / fps);
+        video.currentTime = targetTime;
+      }
+    }
+  };
+
+  // Toggle selection: Clicking an already selected object ID exits solo mode and reveals all bounding boxes
+  const handleTrackCardClick = (trackId) => {
+    const numericTrackId = Number(trackId);
+    if (selectedTrackId === numericTrackId) {
+      setSelectedTrackId(null);
+    } else {
+      jumpToTrack(numericTrackId, null);
+    }
+  };
+
   const selectTrack = (trackId) => {
-    setSelectedTrackId(trackId);
+    handleTrackCardClick(trackId);
+  };
+
+  const handleCanvasClick = (e) => {
+    const canvas = canvasRef.current;
+    const video = videoRef.current;
+    if (!canvas || !video || !video.videoWidth) return;
+
+    const bounds = canvas.getBoundingClientRect();
+    const clickX = e.clientX - bounds.left;
+    const clickY = e.clientY - bounds.top;
+
+    const videoWidth = video.videoWidth;
+    const videoHeight = video.videoHeight;
+    const scale = Math.min(bounds.width / videoWidth, bounds.height / videoHeight);
+    const offsetX = (bounds.width - videoWidth * scale) / 2;
+    const offsetY = (bounds.height - videoHeight * scale) / 2;
+
+    const frameNumber = isPlaying && effectiveFps > 0
+      ? Math.max(1, Math.min(totalFrames || Number.MAX_SAFE_INTEGER, Math.floor(video.currentTime * effectiveFps) + 1))
+      : currentFrame;
+    const detections = frameMap[frameNumber] || [];
+
+    const hit = [...detections].reverse().find((det) => {
+      const x = offsetX + det.x1 * scale;
+      const y = offsetY + det.y1 * scale;
+      const w = Math.max(2, det.w * scale);
+      const h = Math.max(2, det.h * scale);
+      return clickX >= x && clickX <= x + w && clickY >= y && clickY <= y + h;
+    });
+
+    if (hit) {
+      jumpToTrack(hit.track_id, frameNumber);
+    }
   };
 
   const overlayCount = Object.values(overlays).filter(Boolean).length;
   const status = job?.status || (results?.status ?? 'PROCESSING');
   const jobConfig = job?.config || {};
-  const visibleTracks = trackList.slice(0, 8);
+
+  const availableClasses = useMemo(() => {
+    const set = new Set();
+    trackList.forEach((t) => {
+      if (t.class_name) set.add(t.class_name.toUpperCase());
+    });
+    return ['ALL', ...Array.from(set).sort()];
+  }, [trackList]);
+
+  const filteredTracks = useMemo(() => {
+    let list = trackList;
+    if (classFilter !== 'ALL') {
+      list = list.filter((t) => (t.class_name || 'person').toUpperCase() === classFilter);
+    }
+    if (trackSearch.trim()) {
+      const q = trackSearch.trim().replace(/^#/, '').toLowerCase();
+      list = list.filter((t) => 
+        String(t.track_id).toLowerCase().includes(q) || 
+        (t.class_name || '').toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [trackList, classFilter, trackSearch]);
+
+  const visibleTracks = showAllTracks ? filteredTracks : filteredTracks.slice(0, 10);
 
   /* ============================== empty state ============================= */
   if (!jobId) {
@@ -633,7 +906,7 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
           </div>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
             {videoMeta?.width && videoMeta?.height
-              ? `${videoMeta.width}x${videoMeta.height} • ${sourceFps ? sourceFps.toFixed(1) : '—'} FPS`
+              ? `${videoMeta.width}x${videoMeta.height} • ${effectiveFps ? effectiveFps.toFixed(1) : '--'} FPS`
               : 'Awaiting video metadata'}
           </div>
         </div>
@@ -663,18 +936,17 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
                 lineHeight: 1.3,
               }}
             >
-              <Zap size={14} style={{ display: 'inline', marginRight: '6px', verticalAlign: '-2px' }} />
               Viewing pre-rendered video. Clicking any overlay below switches back to live interactive mode.
             </div>
           )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {[
-              { id: 'boundingBoxes', label: 'Bounding Boxes', icon: '⊡' },
-              { id: 'trackIds', label: 'Object ID Labels', icon: <Tag size={13} /> },
+              { id: 'boundingBoxes', label: 'Bounding Boxes', icon: '[ ]' },
+              { id: 'trackIds', label: 'Object ID Labels', icon: '#' },
               { id: 'confidence', label: 'Confidence Scores', icon: '%' },
-              { id: 'trajectory', label: 'Motion Path', icon: <TrendingUp size={13} /> },
-              { id: 'heatmap', label: 'Activity Heatmap', icon: <Flame size={13} /> },
+              { id: 'trajectory', label: 'Motion Path', icon: '~' },
+              { id: 'heatmap', label: 'Activity Heatmap', icon: 'H' },
             ].map((item) => (
               <label
                 key={item.id}
@@ -711,65 +983,244 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
 
         {/* Tracked Identities */}
         <div>
-          <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '10px' }}>
-            TRACKED IDENTITIES
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+              TRACKED IDENTITIES ({trackList.length})
+            </div>
+            {trackList.length > 10 && (
+              <button
+                type="button"
+                onClick={() => setShowAllTracks((prev) => !prev)}
+                className="font-mono"
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--accent-cyan)',
+                  fontSize: '0.68rem',
+                  cursor: 'pointer',
+                  padding: 0,
+                  fontWeight: 600,
+                }}
+              >
+                {showAllTracks ? 'Top 10' : `All (${trackList.length})`}
+              </button>
+            )}
           </div>
 
-          {visibleTracks.length === 0 && (
-            <div className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)', padding: '8px 0' }}>
-              No identity data yet.
+          {/* Multi-Class Filter Tabs */}
+          {availableClasses.length > 2 && (
+            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginBottom: '8px' }}>
+              {availableClasses.map((cls) => {
+                const isSelected = classFilter === cls;
+                return (
+                  <button
+                    key={cls}
+                    type="button"
+                    onClick={() => setClassFilter(cls)}
+                    className="font-mono"
+                    style={{
+                      padding: '2px 7px',
+                      borderRadius: '4px',
+                      border: isSelected ? '1px solid var(--accent-cyan)' : '1px solid var(--border-subtle)',
+                      backgroundColor: isSelected ? 'rgba(0, 229, 255, 0.16)' : 'rgba(255, 255, 255, 0.03)',
+                      color: isSelected ? 'var(--accent-cyan)' : 'var(--text-secondary)',
+                      fontSize: '0.62rem',
+                      fontWeight: isSelected ? 700 : 500,
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {cls}
+                  </button>
+                );
+              })}
             </div>
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          {trackList.length > 5 && (
+            <div style={{ marginBottom: '8px' }}>
+              <input
+                type="text"
+                placeholder="Filter Track ID (e.g. 4)..."
+                value={trackSearch}
+                onChange={(e) => setTrackSearch(e.target.value)}
+                className="font-mono"
+                style={{
+                  width: '100%',
+                  padding: '6px 10px',
+                  fontSize: '0.74rem',
+                  backgroundColor: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: '4px',
+                  color: 'var(--text-primary)',
+                  outline: 'none',
+                }}
+              />
+            </div>
+          )}
+
+          {visibleTracks.length === 0 && (
+            <div className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)', padding: '8px 0' }}>
+              {trackSearch ? 'No track found matching search.' : 'No identity data yet.'}
+            </div>
+          )}
+
+          {/* Solo Focus Mode Banner if an object is isolated */}
+          {selectedTrackId !== null && (
+            <div style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '6px 10px',
+              backgroundColor: 'rgba(0, 229, 255, 0.12)',
+              border: '1px solid var(--accent-cyan)',
+              borderRadius: '6px',
+              marginBottom: '8px',
+            }}>
+              <span className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--accent-cyan)', fontWeight: 700 }}>
+                SOLO FOCUS: #{selectedTrackId}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedTrackId(null)}
+                className="font-mono"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.1)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--text-primary)',
+                  fontSize: '0.62rem',
+                  borderRadius: '4px',
+                  padding: '2px 6px',
+                  cursor: 'pointer',
+                  fontWeight: 600,
+                }}
+                title="Exit solo mode and show all object bounding boxes"
+              >
+                ✕ Show All
+              </button>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: showAllTracks ? '320px' : 'auto', overflowY: showAllTracks ? 'auto' : 'visible' }}>
             {visibleTracks.map((track) => {
               const active = !hiddenTracks.has(track.track_id);
-              const isSelected = track.track_id === selectedTrackId;
+              const isSelected = selectedTrackId !== null && Number(track.track_id) === Number(selectedTrackId);
+              const isDetectedInCurrentFrame = (frameMap[currentFrame] || []).some(
+                (det) => Number(det.track_id) === Number(track.track_id)
+              );
+
               return (
                 <div
                   key={track.track_id}
-                  onClick={() => selectTrack(track.track_id)}
+                  onClick={() => handleTrackCardClick(track.track_id)}
+                  title={isSelected
+                    ? `Click to exit Solo Focus mode and show all object boxes`
+                    : `Click to isolate Track #${track.track_id} and jump to its first appearance (f${track.first})`}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    padding: '8px 12px',
+                    padding: '8px 10px',
                     borderRadius: '6px',
-                    border: isSelected ? '1px solid var(--border-cyan)' : active ? '1px solid var(--border-subtle)' : '1px solid var(--border-subtle)',
-                    backgroundColor: isSelected ? 'rgba(0, 229, 255, 0.12)' : active ? '#000000' : 'rgba(255,255,255,0.03)',
+                    border: isSelected
+                      ? '1px solid var(--accent-cyan)'
+                      : isDetectedInCurrentFrame
+                        ? '1px solid rgba(16, 185, 129, 0.4)'
+                        : '1px solid var(--border-subtle)',
+                    backgroundColor: isSelected
+                      ? 'rgba(0, 229, 255, 0.16)'
+                      : isDetectedInCurrentFrame
+                        ? 'rgba(16, 185, 129, 0.08)'
+                        : 'rgba(255, 255, 255, 0.02)',
+                    boxShadow: isSelected ? '0 0 12px rgba(0, 229, 255, 0.3)' : 'none',
+                    opacity: selectedTrackId !== null && !isSelected ? 0.6 : 1,
                     color: active ? 'var(--text-primary)' : 'var(--text-muted)',
                     cursor: 'pointer',
-                    fontSize: '0.8rem',
+                    fontSize: '0.78rem',
                     fontWeight: isSelected ? 700 : 400,
-                    transition: 'all 0.15s ease'
+                    transition: 'all 0.15s ease',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
                     <span
                       onClick={(event) => {
                         event.stopPropagation();
                         toggleTrackVisibility(track.track_id);
                       }}
-                      style={{ color: trackColor(track.track_id), display: 'inline-flex', alignItems: 'center' }}
+                      title={active ? 'Hide box overlay' : 'Show box overlay'}
+                      style={{ color: trackColor(track.track_id), display: 'inline-flex', alignItems: 'center', cursor: 'pointer' }}
                     >
-                      {active ? <CheckSquare size={13} /> : <Square size={13} />}
+                      {active ? '[x]' : '[ ]'}
                     </span>
-                    <span className="font-mono" style={{ fontSize: '0.75rem' }}>
+                    <span className="font-mono" style={{ fontSize: '0.75rem', fontWeight: 700, color: trackColor(track.track_id) }}>
                       #{track.track_id}
                     </span>
+                    <span
+                      className="font-mono"
+                      style={{
+                        fontSize: '0.58rem',
+                        padding: '1px 5px',
+                        borderRadius: '3px',
+                        backgroundColor: isSelected ? 'rgba(0, 229, 255, 0.2)' : 'rgba(255, 255, 255, 0.06)',
+                        border: isSelected ? '1px solid var(--accent-cyan)' : '1px solid var(--border-subtle)',
+                        color: isSelected ? 'var(--accent-cyan)' : 'var(--text-secondary)',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em',
+                      }}
+                    >
+                      {track.class_name || 'person'}
+                    </span>
+                    {isSelected && (
+                      <span className="badge badge-cyan font-mono" style={{ fontSize: '0.58rem', padding: '1px 5px' }}>
+                        SOLO
+                      </span>
+                    )}
+                    {isDetectedInCurrentFrame && (
+                      <span
+                        style={{
+                          width: '6px',
+                          height: '6px',
+                          borderRadius: '50%',
+                          backgroundColor: 'var(--accent-emerald)',
+                          boxShadow: '0 0 8px var(--accent-emerald)',
+                        }}
+                        title="Active in current video frame"
+                      />
+                    )}
                   </div>
-                  <span className="badge badge-cyan font-mono" style={{ fontSize: '0.65rem' }}>
-                    {track.frames}f
-                  </span>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span className="font-mono" style={{ fontSize: '0.65rem', color: isSelected ? 'var(--accent-cyan)' : 'var(--text-muted)' }}>
+                      f{track.first}
+                    </span>
+                    <span className={`badge ${isSelected ? 'badge-cyan' : 'badge-processing'} font-mono`} style={{ fontSize: '0.62rem', padding: '1px 5px' }}>
+                      {track.frames}f
+                    </span>
+                  </div>
                 </div>
               );
             })}
           </div>
 
-          {trackList.length > visibleTracks.length && (
-            <div className="font-mono" style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '8px' }}>
-              + {trackList.length - visibleTracks.length} more identities tracked
-            </div>
+          {!showAllTracks && trackList.length > visibleTracks.length && (
+            <button
+              type="button"
+              onClick={() => setShowAllTracks(true)}
+              className="font-mono"
+              style={{
+                width: '100%',
+                background: 'none',
+                border: '1px dashed var(--border-subtle)',
+                borderRadius: '4px',
+                color: 'var(--text-muted)',
+                fontSize: '0.65rem',
+                padding: '6px',
+                marginTop: '6px',
+                cursor: 'pointer',
+              }}
+            >
+              + {trackList.length - visibleTracks.length} more identities • View all
+            </button>
           )}
         </div>
 
@@ -846,9 +1297,8 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
             </div>
 
             <div className="font-mono" style={{ display: 'flex', gap: '12px', fontSize: '0.72rem', color: 'var(--text-secondary)', alignItems: 'center' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                <Zap size={12} color="var(--accent-cyan)" />
-                {sourceFps ? `${sourceFps.toFixed(1)} FPS` : '—'}
+              <span>
+                {effectiveFps ? `${effectiveFps.toFixed(1)} FPS` : '--'}
               </span>
               {videoMeta?.width ? <span>{videoMeta.width}x{videoMeta.height}</span> : null}
               <span style={{ color: 'var(--accent-cyan)' }}>YOLOv8 + DeepSORT</span>
@@ -923,7 +1373,6 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
                   borderTopColor: 'transparent',
                   animation: 'spin 2s linear infinite reverse'
                 }} />
-                <Zap size={32} color="var(--accent-cyan)" style={{ filter: 'drop-shadow(0 0 10px rgba(0, 229, 255, 0.8))' }} />
               </div>
 
               {/* Title & Status */}
@@ -937,8 +1386,8 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
                 {(job?.progress ?? 5) < 20
                   ? 'Initializing YOLOv8 object detector weights & preparing tensor frames...'
                   : (job?.progress ?? 5) < 85
-                  ? 'Extracting 512-d Re-ID feature embeddings & updating Kalman spatial filters...'
-                  : 'Synthesizing tracked bounding boxes & encoding high-compatibility H.264 artifact...'}
+                    ? 'Extracting 512-d Re-ID feature embeddings & updating Kalman spatial filters...'
+                    : 'Synthesizing tracked bounding boxes & encoding high-compatibility H.264 artifact...'}
               </p>
 
               {/* Main Progress Bar Container */}
@@ -996,30 +1445,43 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
               padding: '32px',
               textAlign: 'center'
             }}>
-              <AlertTriangle size={36} color="var(--accent-rose)" style={{ marginBottom: '12px' }} />
               <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--accent-rose)', marginBottom: '8px' }}>
                 Tracking Pipeline Execution Failed
               </h3>
               <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', maxWidth: '480px', marginBottom: '16px' }}>
                 {job?.error_message || 'Pipeline execution halted prematurely.'}
               </p>
-              {onCloneJob && (
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' }}>
                 <button
-                  className="btn btn-cyan btn-sm"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                  onClick={() => onCloneJob({
-                    videoId: job?.video_id,
-                    videoName: videoMeta?.filename,
-                    confThreshold: jobConfig?.conf_threshold ?? 0.25,
-                    cosineDist: jobConfig?.max_cosine_distance ?? 0.20,
-                    maxAge: jobConfig?.max_age ?? 30,
-                    nInit: jobConfig?.n_init ?? 1,
-                  })}
+                  type="button"
+                  className="btn btn-cyan font-mono"
+                  style={{ padding: '10px 18px', fontSize: '0.85rem' }}
+                  onClick={handleDirectRetry}
+                  disabled={isRetrying}
                 >
-                  <RotateCcw size={13} />
-                  <span>Retry Run with Adjusted Parameters</span>
+                  <span>{isRetrying ? 'Starting Re-Run...' : 'Re-Run Tracking Pipeline Now'}</span>
                 </button>
-              )}
+
+                {onCloneJob && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary font-mono"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '10px 14px', fontSize: '0.8rem' }}
+                    onClick={() => onCloneJob({
+                      videoId: job?.video_id || videoMeta?.id,
+                      videoName: videoMeta?.filename,
+                      confThreshold: jobConfig?.conf_threshold ?? 0.25,
+                      cosineDist: jobConfig?.max_cosine_distance ?? 0.20,
+                      maxAge: jobConfig?.max_age ?? 30,
+                      nInit: jobConfig?.n_init ?? 1,
+                      reidWeights: jobConfig?.reid_weights,
+                      targetClasses: jobConfig?.target_classes,
+                    })}
+                  >
+                    <span>Adjust Ingest Settings →</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : activeVideoSrc ? (
             <video
@@ -1029,6 +1491,11 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onEnded={() => setIsPlaying(false)}
+              onLoadedMetadata={(e) => {
+                if (e.target.duration) {
+                  setVideoDuration(e.target.duration);
+                }
+              }}
               controls
               autoPlay
               loop
@@ -1052,11 +1519,99 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
           )}
 
           {/* OVERLAY LAYER */}
-          <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+          <div
+            style={{ position: 'absolute', inset: 0, pointerEvents: 'auto', cursor: 'crosshair' }}
+            onClick={handleCanvasClick}
+            title="Click any tracked object on video to select and inspect"
+          >
             <canvas
               ref={canvasRef}
               style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
             />
+
+            {/* Solo Target Focus Mode HUD Indicator */}
+            {selectedTrackId !== null && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '12px',
+                  left: '12px',
+                  zIndex: 10,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  backgroundColor: 'rgba(3, 7, 18, 0.90)',
+                  border: '1px solid var(--accent-cyan)',
+                  boxShadow: '0 0 16px rgba(0, 229, 255, 0.35)',
+                  borderRadius: '6px',
+                  padding: '6px 12px',
+                  backdropFilter: 'blur(8px)',
+                  pointerEvents: 'auto',
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <span
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    backgroundColor: 'var(--accent-cyan)',
+                    boxShadow: '0 0 8px var(--accent-cyan)',
+                  }}
+                />
+                <span className="font-mono" style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--accent-cyan)' }}>
+                  SOLO TRACK: #{selectedTrackId}
+                </span>
+                <span className="font-mono" style={{ fontSize: '0.66rem', color: 'var(--text-muted)' }}>
+                  (Other boxes hidden)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTrackId(null)}
+                  className="font-mono"
+                  style={{
+                    padding: '2px 8px',
+                    fontSize: '0.65rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    marginLeft: '4px',
+                    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: '4px',
+                    color: 'var(--text-primary)',
+                  }}
+                  title="Show all object bounding boxes again"
+                >
+                  ✕ Show All Objects
+                </button>
+              </div>
+            )}
+
+            {/* Warning if user uploaded a video that already has baked-in annotations */}
+            {videoMeta?.filename && /annotated/i.test(videoMeta.filename) && (
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: '12px',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 10,
+                  backgroundColor: 'rgba(245, 158, 11, 0.92)',
+                  color: '#030712',
+                  fontSize: '0.72rem',
+                  fontWeight: 600,
+                  padding: '5px 14px',
+                  borderRadius: '20px',
+                  boxShadow: '0 0 12px rgba(245, 158, 11, 0.4)',
+                  pointerEvents: 'none',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <span>Note: This video file contains pre-rendered annotations. For isolated Solo Tracking, use raw un-annotated video.</span>
+              </div>
+            )}
 
             {/* Processing Banner if job is running */}
             {(status === 'PROCESSING' || status === 'QUEUED') && (
@@ -1073,12 +1628,8 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
                 borderRadius: '20px',
                 boxShadow: '0 0 16px rgba(245, 158, 11, 0.5)',
                 zIndex: 10,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
               }}>
-                <Zap size={13} />
-                <span>YOLOv8 + DeepSORT Processing video...Drawing Bounding Boxes & Tracking IDs</span>
+                <span>YOLOv8 + DeepSORT Processing video... Drawing Bounding Boxes & Tracking IDs</span>
               </div>
             )}
 
@@ -1098,7 +1649,7 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
               fontSize: '0.68rem',
               textAlign: 'right'
             }}>
-              <div>{job?.created_at ? `${formatDateTime(job.created_at)} UTC` : '—'}</div>
+              <div>{job?.created_at ? `${formatDateTime(job.created_at)} UTC` : '--'}</div>
               <div style={{ color: 'var(--accent-cyan)' }}>FRAME_{String(currentFrame).padStart(6, '0')}</div>
               <div style={{ color: 'var(--text-muted)', fontSize: '0.6rem' }}>TRACKING PREVIEW</div>
             </div>
@@ -1130,20 +1681,10 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
               <button
                 onClick={handlePlayPause}
                 className="btn btn-cyan btn-sm"
-                style={{ padding: '6px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                style={{ padding: '6px 16px' }}
                 disabled={!activeVideoSrc}
               >
-                {isPlaying ? (
-                  <>
-                    <Pause size={13} />
-                    <span>Pause</span>
-                  </>
-                ) : (
-                  <>
-                    <Play size={13} />
-                    <span>Play</span>
-                  </>
-                )}
+                <span>{isPlaying ? 'Pause' : 'Play'}</span>
               </button>
               <button onClick={() => handleFrameStep(-1)} className="btn btn-secondary btn-sm">
                 ← 1 Frame
@@ -1223,47 +1764,25 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
               onClick={() => handleDownload('video')}
               disabled={downloadState.video === 'loading'}
               className="btn btn-cyan"
-              style={{ width: '100%', justifyContent: 'center', fontSize: '0.8rem', padding: '10px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              style={{ width: '100%', justifyContent: 'center', fontSize: '0.8rem', padding: '10px' }}
             >
-              {downloadState.video === 'loading' ? (
-                <>
-                  <Loader2 size={13} className="spin" />
-                  <span>Preparing video...</span>
-                </>
-              ) : downloadState.video === 'done' ? (
-                <>
-                  <Check size={13} />
-                  <span>Video downloaded</span>
-                </>
-              ) : (
-                <>
-                  <Download size={13} />
-                  <span>Download Tracked Video</span>
-                </>
-              )}
+              {downloadState.video === 'loading'
+                ? 'Preparing video...'
+                : downloadState.video === 'done'
+                  ? 'Video downloaded'
+                  : 'Download Tracked Video'}
             </button>
             <button
               onClick={() => handleDownload('mot')}
               disabled={downloadState.mot === 'loading'}
               className="btn btn-outline-cyan"
-              style={{ width: '100%', justifyContent: 'center', fontSize: '0.8rem', padding: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              style={{ width: '100%', justifyContent: 'center', fontSize: '0.8rem', padding: '8px' }}
             >
-              {downloadState.mot === 'loading' ? (
-                <>
-                  <Loader2 size={13} className="spin" />
-                  <span>Preparing data...</span>
-                </>
-              ) : downloadState.mot === 'done' ? (
-                <>
-                  <Check size={13} />
-                  <span>Tracking data downloaded</span>
-                </>
-              ) : (
-                <>
-                  <FileText size={13} />
-                  <span>Download Tracking Data</span>
-                </>
-              )}
+              {downloadState.mot === 'loading'
+                ? 'Preparing data...'
+                : downloadState.mot === 'done'
+                  ? 'Tracking data downloaded'
+                  : 'Download Tracking Data'}
             </button>
           </div>
 
@@ -1307,16 +1826,16 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
               <span>Model:</span> <span style={{ color: 'var(--text-primary)' }}>yolov8m.pt</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Sensitivity:</span> <span style={{ color: 'var(--accent-cyan)' }}>{jobConfig.conf_threshold ?? '—'}</span>
+              <span>Sensitivity:</span> <span style={{ color: 'var(--accent-cyan)' }}>{jobConfig.conf_threshold ?? '--'}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Match Strictness:</span> <span style={{ color: 'var(--accent-cyan)' }}>{jobConfig.max_cosine_distance ?? '—'}</span>
+              <span>Match Strictness:</span> <span style={{ color: 'var(--accent-cyan)' }}>{jobConfig.max_cosine_distance ?? '--'}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Memory (frames):</span> <span style={{ color: 'var(--text-primary)' }}>{jobConfig.max_age ?? '—'} frames</span>
+              <span>Memory (frames):</span> <span style={{ color: 'var(--text-primary)' }}>{jobConfig.max_age ?? '--'} frames</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Min Detections:</span> <span style={{ color: 'var(--text-primary)' }}>{jobConfig.n_init ?? '—'} frames</span>
+              <span>Min Detections:</span> <span style={{ color: 'var(--text-primary)' }}>{jobConfig.n_init ?? '--'} frames</span>
             </div>
           </div>
 
@@ -1326,7 +1845,7 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
               <button
                 type="button"
                 className="btn btn-outline-cyan"
-                style={{ fontSize: '0.72rem', padding: '6px 8px', justifyContent: 'center', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                style={{ fontSize: '0.72rem', padding: '6px 8px', justifyContent: 'center' }}
                 title="Clone tracking parameters into a new run"
                 onClick={() => {
                   if (onCloneJob) {
@@ -1344,7 +1863,6 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
                   }
                 }}
               >
-                <Copy size={12} />
                 <span>Clone Run</span>
               </button>
               <button
@@ -1357,14 +1875,10 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
                   backgroundColor: 'rgba(244, 63, 94, 0.1)',
                   borderColor: 'rgba(244, 63, 94, 0.4)',
                   color: 'var(--accent-rose)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px'
                 }}
                 title="Delete this tracking run and its files"
                 onClick={() => setShowDeleteConfirm(true)}
               >
-                <Trash2 size={12} />
                 <span>Delete Run</span>
               </button>
             </div>
@@ -1381,41 +1895,152 @@ export default function DetectionWorkspace({ selectedJobId, uploadedVideoUrl, on
         }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
             <span className="font-mono" style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>SELECTED OBJECT</span>
-            <span className="badge badge-cyan">
-              {selectedTrack ? `#${selectedTrack.track_id} • ${selectedTrack.last >= currentFrame ? 'Confirmed' : 'Archived'}` : '—'}
-            </span>
+            {selectedTrack ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span className="badge badge-cyan font-mono" style={{ fontSize: '0.62rem' }}>
+                  #{selectedTrack.track_id} SOLO
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTrackId(null)}
+                  className="font-mono"
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--accent-cyan)',
+                    fontSize: '0.65rem',
+                    cursor: 'pointer',
+                    padding: 0,
+                    textDecoration: 'underline',
+                    fontWeight: 600,
+                  }}
+                  title="Deselect object and reveal all other bounding boxes"
+                >
+                  ✕ Show All
+                </button>
+              </div>
+            ) : (
+              <span className="badge badge-cyan">--</span>
+            )}
           </div>
 
-          {selectedTrack ? (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.75rem' }}>
-              <div>
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>TRACK ID</div>
-                <div style={{ fontWeight: 700, color: trackColor(selectedTrack.track_id) }}>
-                  #{selectedTrack.track_id}
+          {selectedTrack ? (() => {
+            const isObjectInFrame = currentDetections.some(
+              (det) => Number(det.track_id) === Number(selectedTrack.track_id)
+            );
+            const nearestValidFrame = selectedTrackFrames.length > 0
+              ? selectedTrackFrames.reduce((prev, curr) =>
+                Math.abs(curr - currentFrame) < Math.abs(prev - currentFrame) ? curr : prev
+              )
+              : selectedTrack.first;
+
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '0.75rem' }}>
+                  <div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>TRACK ID</div>
+                    <div style={{ fontWeight: 700, color: trackColor(selectedTrack.track_id) }}>
+                      #{selectedTrack.track_id}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>CLASS</div>
+                    <div className="font-mono" style={{ fontWeight: 700, color: 'var(--accent-amber)', textTransform: 'uppercase' }}>
+                      {selectedTrack.class_name || 'person'}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>CONFIDENCE</div>
+                    <div className="font-mono" style={{ fontWeight: 700, color: 'var(--accent-cyan)' }}>
+                      {(selectedTrack.avg_confidence * 100).toFixed(1)}%
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>STATUS IN FRAME</div>
+                    <div style={{
+                      color: isObjectInFrame ? 'var(--accent-emerald)' : 'var(--accent-amber)',
+                      fontWeight: 700,
+                      fontSize: '0.72rem'
+                    }}>
+                      {isObjectInFrame ? '● Active In Frame' : `○ Absent on f${currentFrame}`}
+                    </div>
+                  </div>
+                  <div style={{ gridColumn: 'span 2' }}>
+                    <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>LIFESPAN</div>
+                    <div className="font-mono" style={{ color: 'var(--text-secondary)' }}>
+                      f{selectedTrack.first}–f{selectedTrack.last} ({selectedTrack.frames} frames)
+                    </div>
+                  </div>
+                </div>
+
+                {!isObjectInFrame && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToTrack(selectedTrack.track_id, nearestValidFrame)}
+                    className="btn btn-cyan btn-sm font-mono"
+                    style={{ width: '100%', fontSize: '0.72rem', padding: '6px 8px', justifyContent: 'center' }}
+                    title={`Jump video directly to Frame #${nearestValidFrame} where #${selectedTrack.track_id} is detected`}
+                  >
+                    Jump to Nearest Detection (f{nearestValidFrame})
+                  </button>
+                )}
+
+                {/* Direct Frame Stepping and Boundary Controls */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', paddingTop: '6px', borderTop: '1px solid var(--border-subtle)' }}>
+                  <button
+                    type="button"
+                    onClick={() => jumpToTrack(selectedTrack.track_id, selectedTrack.first)}
+                    className="btn btn-secondary btn-sm font-mono"
+                    style={{ fontSize: '0.65rem', padding: '4px 2px', justifyContent: 'center' }}
+                    title={`Seek video directly to First Appearance (Frame #${selectedTrack.first})`}
+                  >
+                    ⇤ First
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => prevFrameForSelected && jumpToTrack(selectedTrack.track_id, prevFrameForSelected)}
+                    disabled={!prevFrameForSelected}
+                    className="btn btn-secondary btn-sm font-mono"
+                    style={{
+                      fontSize: '0.65rem',
+                      padding: '4px 2px',
+                      justifyContent: 'center',
+                      opacity: prevFrameForSelected ? 1 : 0.4
+                    }}
+                    title={prevFrameForSelected ? `Jump to previous detection at Frame #${prevFrameForSelected}` : 'No earlier detection'}
+                  >
+                    ◀ Prev
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nextFrameForSelected && jumpToTrack(selectedTrack.track_id, nextFrameForSelected)}
+                    disabled={!nextFrameForSelected}
+                    className="btn btn-secondary btn-sm font-mono"
+                    style={{
+                      fontSize: '0.65rem',
+                      padding: '4px 2px',
+                      justifyContent: 'center',
+                      opacity: nextFrameForSelected ? 1 : 0.4
+                    }}
+                    title={nextFrameForSelected ? `Jump to next detection at Frame #${nextFrameForSelected}` : 'No later detection'}
+                  >
+                    Next ▶
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => jumpToTrack(selectedTrack.track_id, selectedTrack.last)}
+                    className="btn btn-secondary btn-sm font-mono"
+                    style={{ fontSize: '0.65rem', padding: '4px 2px', justifyContent: 'center' }}
+                    title={`Seek video directly to Last Appearance (Frame #${selectedTrack.last})`}
+                  >
+                    Last ⇥
+                  </button>
                 </div>
               </div>
-              <div>
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>CONFIDENCE</div>
-                <div className="font-mono" style={{ fontWeight: 700, color: 'var(--accent-cyan)' }}>
-                  {(selectedTrack.avg_confidence * 100).toFixed(1)}%
-                </div>
-              </div>
-              <div>
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>DURATION</div>
-                <div className="font-mono" style={{ color: 'var(--text-secondary)' }}>
-                  {selectedTrack.frames} frames{sourceFps ? ` (${(selectedTrack.frames / sourceFps).toFixed(1)}s)` : ''}
-                </div>
-              </div>
-              <div>
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.65rem' }}>STATUS</div>
-                <div style={{ color: selectedTrack.last >= currentFrame ? 'var(--accent-emerald)' : 'var(--text-secondary)', fontWeight: 600 }}>
-                  {selectedTrack.last >= currentFrame ? 'Tracking Active' : 'Track Complete'}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-              Select an identity to inspect it.
+            );
+          })() : (
+            <div className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              Click any identity card above or bounding box to enter <span style={{ color: 'var(--accent-cyan)', fontWeight: 600 }}>Solo Target Mode</span>.
             </div>
           )}
         </div>

@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { getJobsApi, getVideosApi, getJobResultsApi, deleteJobApi } from '../api/client';
 import { formatDateTime } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
-import { Copy, Trash2 } from 'lucide-react';
+import EditableVideoName from '../components/EditableVideoName';
 
 export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob }) {
   const [jobs, setJobs] = useState([]);
@@ -171,7 +171,17 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
             {historyList.map((item) => (
               <tr key={item.id} style={{ borderBottom: '1px solid var(--border-subtle)', backgroundColor: '#000000' }}>
                 <td className="font-mono" style={{ padding: '12px', color: 'var(--accent-cyan)' }}>{item.id.slice(0, 8)}</td>
-                <td style={{ padding: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>{item.name}</td>
+                <td style={{ padding: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                  <EditableVideoName
+                    videoId={item.videoId}
+                    name={item.name}
+                    onRenamed={(vidId, newName) =>
+                      setVideos((prev) =>
+                        prev.map((v) => (v.id === vidId ? { ...v, filename: newName } : v))
+                      )
+                    }
+                  />
+                </td>
                 <td style={{ padding: '12px' }}>
                   <span className={`badge badge-${item.status.toLowerCase()}`}>• {item.status}</span>
                 </td>
@@ -189,10 +199,10 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
                     <button
                       onClick={() => handleCloneClick(item)}
                       className="btn btn-secondary btn-sm"
-                      style={{ padding: '4px 8px', fontSize: '0.72rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                      style={{ padding: '4px 8px', fontSize: '0.72rem' }}
                       title="Clone parameters to new run"
                     >
-                      <Copy size={12} /> Clone
+                      Clone
                     </button>
                     <button
                       onClick={() => setDeleteTarget(item)}
@@ -203,13 +213,10 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
                         backgroundColor: 'rgba(244, 63, 94, 0.1)',
                         borderColor: 'rgba(244, 63, 94, 0.3)',
                         color: 'var(--accent-rose)',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
                       }}
                       title="Delete run and artifacts"
                     >
-                      <Trash2 size={13} />
+                      Delete
                     </button>
                   </div>
                 </td>

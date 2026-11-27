@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Loader2, Rocket } from 'lucide-react';
 import {
   API_BASE_URL,
   authHeaders,
@@ -91,6 +90,11 @@ export default function ModelTraining() {
         if (!res.ok) throw new Error('Failed to initiate model training.');
       }
       setStatusMessage({ type: 'success', text: 'Re-ID fine-tuning pipeline triggered successfully!' });
+      // Reset form controls to default baseline on successful submission
+      setEpochs(10);
+      setLearningRate(0.001);
+      setBatchSize(32);
+      setModelType('reid_osnet');
       loadRuns();
     } catch (err) {
       setStatusMessage({ type: 'error', text: err.message || 'Could not start training run.' });
@@ -242,17 +246,9 @@ export default function ModelTraining() {
               type="submit"
               disabled={isStarting}
               className="btn btn-cyan"
-              style={{ marginTop: '8px', padding: '10px 16px', alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+              style={{ marginTop: '8px', padding: '10px 16px', alignSelf: 'flex-start' }}
             >
-              {isStarting ? (
-                <>
-                  <Loader2 size={14} className="spin" /> Dispatching Training Worker...
-                </>
-              ) : (
-                <>
-                  <Rocket size={14} /> Start Fine-Tuning Run
-                </>
-              )}
+              {isStarting ? 'Dispatching Training Worker...' : 'Start Fine-Tuning Run'}
             </button>
           </form>
         </div>
@@ -275,9 +271,7 @@ export default function ModelTraining() {
               {isLoading ? (
                 <tr>
                   <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                      <Loader2 size={14} className="spin" /> Loading training runs...
-                    </span>
+                    Loading training runs...
                   </td>
                 </tr>
               ) : runs.length === 0 ? (
