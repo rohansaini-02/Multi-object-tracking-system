@@ -45,6 +45,7 @@ data/*.log
 .vscode/
 .idea/
 *.swp
+pyrefly.toml
 
 # OS
 .DS_Store
