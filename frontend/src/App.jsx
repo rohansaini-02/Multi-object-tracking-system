@@ -20,6 +20,7 @@ import {
   getStorageUsageApi,
 } from './api/client';
 import RateLimitToggle from './components/RateLimitToggle';
+import ConfirmModal from './components/ConfirmModal';
 
 function SettingsView() {
   const [healthInfo, setHealthInfo] = useState(null);
@@ -213,6 +214,8 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState('');
   const [storageWarning, setStorageWarning] = useState(null);
   const [dismissedStorageWarning, setDismissedStorageWarning] = useState(false);
+  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   useEffect(() => {
     if (!user) {
@@ -321,6 +324,20 @@ export default function App() {
     setActivePage('login');
   }, []);
 
+  const requestLogout = useCallback(() => {
+    setIsLogoutConfirmOpen(true);
+  }, []);
+
+  const confirmLogout = useCallback(async () => {
+    setIsLoggingOut(true);
+    try {
+      await handleLogout();
+    } finally {
+      setIsLoggingOut(false);
+      setIsLogoutConfirmOpen(false);
+    }
+  }, [handleLogout]);
+
   const isAuthenticated = Boolean(user);
 
   const renderPage = () => {
@@ -390,7 +407,14 @@ export default function App() {
           />
         );
       case 'profile':
-        return <Profile user={user} onLogout={handleLogout} onUserUpdated={setUser} />;
+        return (
+          <Profile
+            user={user}
+            onLogout={handleLogout}
+            onRequestLogout={requestLogout}
+            onUserUpdated={setUser}
+          />
+        );
       case 'config':
       case 'settings':
         return <SettingsView />;
@@ -422,7 +446,7 @@ export default function App() {
         activePage={activePage}
         setActivePage={setActivePage}
         user={user}
-        onLogout={handleLogout}
+        onLogout={requestLogout}
       />
 
       {/* Main Right Content Workspace */}
@@ -484,6 +508,18 @@ export default function App() {
           {renderPage()}
         </main>
       </div>
+
+      <ConfirmModal
+        isOpen={isLogoutConfirmOpen}
+        title="Sign Out"
+        message="Are you sure you want to log out? You will need to sign in again to access your workspace."
+        confirmLabel="Sign Out"
+        cancelText="Cancel"
+        isDestructive={true}
+        isBusy={isLoggingOut}
+        onConfirm={confirmLogout}
+        onCancel={() => setIsLogoutConfirmOpen(false)}
+      />
     </div>
   );
 }

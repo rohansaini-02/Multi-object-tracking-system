@@ -9,7 +9,7 @@ import {
 } from '../api/client';
 import { formatDateTime } from '../utils/format';
 
-export default function Profile({ user, onLogout, onUserUpdated }) {
+export default function Profile({ user, onLogout, onRequestLogout, onUserUpdated }) {
   // 1. Personal Info state
   const [fullName, setFullName] = useState(user?.full_name || '');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -790,7 +790,7 @@ export default function Profile({ user, onLogout, onUserUpdated }) {
           </div>
           <button
             type="button"
-            onClick={onLogout}
+            onClick={onRequestLogout || onLogout}
             className="btn btn-secondary"
             style={{ padding: '8px 16px', fontSize: '0.8rem' }}
           >
