@@ -155,12 +155,13 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
       {/* Header Banner */}
       <div style={{
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
+        gap: '16px',
         paddingBottom: '8px',
         borderBottom: '1px solid var(--border-subtle)'
       }}>
@@ -172,25 +173,25 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
             Manage DeepSORT pipeline jobs, inspect tracking fidelity, and evaluate MOT17 benchmark sequences.
           </p>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'nowrap', flexShrink: 0 }}>
           <button
             onClick={() => setActivePage('live')}
             className="btn btn-emerald"
-            style={{ padding: '12px 18px', fontSize: '0.9rem' }}
+            style={{ padding: '10px 16px', fontSize: '0.875rem', whiteSpace: 'nowrap' }}
           >
             <span>Live Webcam MOT</span>
           </button>
           <button
             onClick={() => setActivePage('cctv')}
             className="btn btn-secondary"
-            style={{ padding: '12px 18px', fontSize: '0.9rem' }}
+            style={{ padding: '10px 16px', fontSize: '0.875rem', whiteSpace: 'nowrap' }}
           >
             <span>CCTV Tracking</span>
           </button>
           <button
             onClick={() => setActivePage('ingest')}
             className="btn btn-cyan"
-            style={{ padding: '12px 24px', fontSize: '0.9rem' }}
+            style={{ padding: '10px 20px', fontSize: '0.875rem', whiteSpace: 'nowrap' }}
           >
             <span style={{ fontSize: '1.1rem' }}>+</span>
             <span>New Tracking Job</span>

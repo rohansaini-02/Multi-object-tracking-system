@@ -74,6 +74,10 @@
   padding: 0;
 }
 
+html {
+  font-size: 14px;
+}
+
 body {
   background-color: var(--bg-app);
   background-image: none;
@@ -116,7 +120,7 @@ h1, h2, h3, h4, h5, h6 {
 .page-content {
   flex: 1;
   overflow-y: auto;
-  padding: 24px 32px 40px 32px;
+  padding: 18px 28px 32px 28px;
   background-color: transparent;
 }
 
