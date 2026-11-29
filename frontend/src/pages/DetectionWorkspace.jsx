@@ -838,7 +838,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
   };
 
   const overlayCount = Object.values(overlays).filter(Boolean).length;
-  const status = job?.status || (results?.status ?? 'PROCESSING');
+  const status = !jobId ? 'IDLE' : (job?.status || (results?.status ?? 'PROCESSING'));
   const jobConfig = job?.config || {};
 
   const availableClasses = useMemo(() => {
@@ -866,20 +866,6 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
 
   const visibleTracks = showAllTracks ? filteredTracks : filteredTracks.slice(0, 10);
 
-  /* ============================== empty state ============================= */
-  if (!jobId) {
-    return (
-      <div className="glass-card" style={{ padding: '48px', textAlign: 'center' }}>
-        <h2 style={{ fontSize: '1.2rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '8px' }}>
-          No tracking job selected
-        </h2>
-        <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-          Pick a run from the command centre or the tracking history to inspect its results.
-        </p>
-      </div>
-    );
-  }
-
   return (
     <div style={{
       display: 'grid',
@@ -902,7 +888,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
             CURRENT VIDEO
           </div>
           <div className="font-mono" style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: '4px', wordBreak: 'break-all' }}>
-            {videoMeta?.filename || job?.video_id || 'Loading...'}
+            {videoMeta?.filename || job?.video_id || (!jobId ? 'No video selected' : 'Loading...')}
           </div>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
             {videoMeta?.width && videoMeta?.height
@@ -1251,7 +1237,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
         {/* Telemetry Bar */}
         <div className="glass-card" style={{ padding: '8px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
           <div className="font-mono" style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {videoMeta?.filename || job?.video_id || 'Loading source...'}
+            {videoMeta?.filename || job?.video_id || (!jobId ? 'No tracking job selected' : 'Loading source...')}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -1514,7 +1500,9 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
               color: 'var(--text-muted)',
               fontSize: '0.85rem'
             }}>
-              No playable artifact for this job.
+              {!jobId
+                ? 'No tracking job selected. Upload a video or pick a run from History to inspect results.'
+                : 'No playable artifact for this job.'}
             </div>
           )}
 
