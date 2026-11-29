@@ -382,11 +382,11 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
               <tr style={{ borderBottom: '1px solid var(--border-subtle)', backgroundColor: '#000000' }}>
                 <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>VIDEO NAME</th>
                 <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>STATUS</th>
-                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>PROGRESS</th>
-                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>OBJECTS FOUND</th>
-                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>SPEED</th>
-                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>STARTED</th>
-                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em', textAlign: 'right' }}>ACTIONS</th>
+                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em', whiteSpace: 'nowrap' }}>PROGRESS</th>
+                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em', whiteSpace: 'nowrap' }}>OBJECTS FOUND</th>
+                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em', whiteSpace: 'nowrap' }}>SPEED</th>
+                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em', whiteSpace: 'nowrap' }}>STARTED</th>
+                <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em', textAlign: 'right', whiteSpace: 'nowrap' }}>ACTIONS</th>
               </tr>
             </thead>
             <tbody>
@@ -444,16 +444,16 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
                       </span>
                     </div>
                   </td>
-                  <td className="font-mono" style={{ padding: '14px 16px', color: 'var(--text-primary)', fontWeight: 600 }}>
+                  <td className="font-mono" style={{ padding: '14px 16px', color: 'var(--text-primary)', fontWeight: 600, whiteSpace: 'nowrap' }}>
                     {job.totalTracks !== '-' ? `${job.totalTracks} tracks` : '-'}
                   </td>
-                  <td className="font-mono" style={{ padding: '14px 16px', color: 'var(--text-secondary)' }}>
+                  <td className="font-mono" style={{ padding: '14px 16px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
                     {job.speed}
                   </td>
-                  <td style={{ padding: '14px 16px', color: 'var(--text-muted)', fontSize: '0.8rem' }}>
+                  <td style={{ padding: '14px 16px', color: 'var(--text-muted)', fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
                     {job.submitted}
                   </td>
-                  <td style={{ padding: '14px 16px', textAlign: 'right' }}>
+                  <td style={{ padding: '14px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', alignItems: 'center' }}>
                       <button
                         onClick={() => handleActionClick(job)}

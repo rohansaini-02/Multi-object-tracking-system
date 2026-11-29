@@ -89,7 +89,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-h1, h2, h3, h4, h5, h6 {
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
   font-family: var(--font-heading);
   letter-spacing: -0.02em;
   color: var(--text-primary);
@@ -227,6 +232,7 @@ h1, h2, h3, h4, h5, h6 {
   font-family: var(--font-body);
   font-weight: 600;
   font-size: 0.875rem;
+  white-space: nowrap;
   border-radius: 6px;
   cursor: pointer;
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
@@ -288,23 +294,27 @@ h1, h2, h3, h4, h5, h6 {
   font-family: var(--font-mono);
   font-size: 0.72rem;
   font-weight: 600;
+  white-space: nowrap;
   letter-spacing: 0.03em;
   text-transform: uppercase;
 }
 
-.badge-completed, .badge-emerald {
+.badge-completed,
+.badge-emerald {
   background: var(--accent-emerald-bg);
   color: var(--accent-emerald);
   border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
-.badge-processing, .badge-amber {
+.badge-processing,
+.badge-amber {
   background: var(--accent-amber-bg);
   color: var(--accent-amber);
   border: 1px solid rgba(245, 158, 11, 0.3);
 }
 
-.badge-failed, .badge-rose {
+.badge-failed,
+.badge-rose {
   background: var(--accent-rose-bg);
   color: var(--accent-rose);
   border: 1px solid rgba(244, 63, 94, 0.3);
@@ -339,6 +349,7 @@ h1, h2, h3, h4, h5, h6 {
   from {
     transform: rotate(0deg);
   }
+
   to {
     transform: rotate(360deg);
   }
@@ -349,10 +360,13 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 @keyframes pulse {
-  0%, 100% {
+
+  0%,
+  100% {
     opacity: 1;
     transform: scale(1);
   }
+
   50% {
     opacity: 0.5;
     transform: scale(1.15);
@@ -378,10 +392,34 @@ h1, h2, h3, h4, h5, h6 {
   pointer-events: none;
   z-index: 4;
 }
-.viewfinder-tl { top: 12px; left: 12px; border-top: 2px solid; border-left: 2px solid; }
-.viewfinder-tr { top: 12px; right: 12px; border-top: 2px solid; border-right: 2px solid; }
-.viewfinder-bl { bottom: 12px; left: 12px; border-bottom: 2px solid; border-left: 2px solid; }
-.viewfinder-br { bottom: 12px; right: 12px; border-bottom: 2px solid; border-right: 2px solid; }
+
+.viewfinder-tl {
+  top: 12px;
+  left: 12px;
+  border-top: 2px solid;
+  border-left: 2px solid;
+}
+
+.viewfinder-tr {
+  top: 12px;
+  right: 12px;
+  border-top: 2px solid;
+  border-right: 2px solid;
+}
+
+.viewfinder-bl {
+  bottom: 12px;
+  left: 12px;
+  border-bottom: 2px solid;
+  border-left: 2px solid;
+}
+
+.viewfinder-br {
+  bottom: 12px;
+  right: 12px;
+  border-bottom: 2px solid;
+  border-right: 2px solid;
+}
 
 /* Custom Sleek Tactical Range Slider */
 input[type="range"].studio-slider {
@@ -393,6 +431,7 @@ input[type="range"].studio-slider {
   outline: none;
   cursor: pointer;
 }
+
 input[type="range"].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -405,6 +444,7 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   border: 2px solid #000;
   transition: transform 0.15s ease;
 }
+
 input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   transform: scale(1.2);
 }
@@ -425,10 +465,12 @@ input[type="range"].studio-slider::-webkit-slider-thumb:hover {
   transition: all 0.15s ease;
   user-select: none;
 }
+
 .studio-toggle-pill:hover {
   border-color: rgba(255, 255, 255, 0.2);
   color: var(--text-primary);
 }
+
 .studio-toggle-pill.active {
   background: rgba(0, 229, 255, 0.12);
   border-color: rgba(0, 229, 255, 0.45);
