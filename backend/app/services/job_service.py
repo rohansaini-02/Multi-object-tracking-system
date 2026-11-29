@@ -3,18 +3,21 @@ Job Service orchestrating TrackingJob creation and ML pipeline dispatch.
 """
 
 import asyncio
+from collections import defaultdict, deque
 import json
 import logging
 import os
 import subprocess
 import sys
 import tempfile
+import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 
 from backend.app.core.cache import cache_manager
+from backend.app.core.config import settings
 from backend.app.core.storage import (
     S3StorageBackend,
     is_s3_configured,
@@ -109,6 +112,8 @@ async def _run_tracking_job_in_worker(
     def _worker_runner() -> Dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix="mot_worker_") as tmp_dir:
             result_path = os.path.join(tmp_dir, "worker_result.json")
+            max_concurrent = max(1, int(getattr(settings, "MAX_CONCURRENT_TRACKING_JOBS", 2)))
+            num_threads = max(1, ((os.cpu_count() or 4) - 1) // max_concurrent)
             payload = {
                 "video_path": video_path,
                 "output_video_path": output_video_path,
@@ -120,6 +125,7 @@ async def _run_tracking_job_in_worker(
                 "n_init": n_init,
                 "reid_weights": reid_weights,
                 "target_classes": target_classes,
+                "num_threads": num_threads,
             }
 
             env = dict(os.environ)
@@ -213,6 +219,155 @@ async def recover_orphaned_jobs() -> int:
         return len(orphaned)
 
 
+async def _is_job_still_queued(job_id: str) -> bool:
+    """
+    Verify a queued job still exists and has not been deleted/cancelled before
+    allocating worker resources. Fails open if the DB session is uninitialized.
+    """
+    try:
+        async with database.AsyncSessionLocal() as session:
+            repo = TrackingJobRepository(session)
+            job = await repo.get_by_id(job_id)
+            if job is None:
+                return False
+            return job.status == JobStatus.QUEUED
+    except Exception:
+        return True
+
+
+class _FairShareJobScheduler:
+    """
+    In-process bounded fair-share job scheduler (fallback when Redis + RQ is
+    offline or no external RQ worker is running).
+
+    Guarantees:
+    - Never exceeds `max_concurrent` simultaneous tracking subprocesses.
+    - Round-robins across active `user_id`s with FIFO order per user so a
+      single user's bulk upload cannot starve other users.
+    """
+
+    def __init__(self, max_concurrent: int):
+        self.max_concurrent = max(1, int(max_concurrent))
+        self._user_queues: Dict[str, Deque[Tuple[str, Callable[[], Awaitable[None]]]]] = defaultdict(deque)
+        self._user_order: Deque[str] = deque()
+        self._active_workers: int = 0
+        self._pending_count: int = 0
+
+    def enqueue(
+        self,
+        user_id: str,
+        job_id: str,
+        coro_factory: Callable[[], Awaitable[None]],
+    ) -> None:
+        key = str(user_id or "anonymous")
+        if not self._user_queues[key]:
+            self._user_order.append(key)
+        self._user_queues[key].append((job_id, coro_factory))
+        self._pending_count += 1
+        self._maybe_spawn_workers()
+
+    def _pop_next(self) -> Optional[Tuple[str, Callable[[], Awaitable[None]]]]:
+        while self._user_order:
+            user_key = self._user_order.popleft()
+            queue = self._user_queues.get(user_key)
+            if not queue:
+                self._user_queues.pop(user_key, None)
+                continue
+            item = queue.popleft()
+            self._pending_count = max(0, self._pending_count - 1)
+            if queue:
+                self._user_order.append(user_key)
+            else:
+                self._user_queues.pop(user_key, None)
+            return item
+        return None
+
+    def _maybe_spawn_workers(self) -> None:
+        while self._active_workers < self.max_concurrent and self._pending_count > 0:
+            self._active_workers += 1
+            task = asyncio.create_task(self._worker_loop())
+            _BACKGROUND_TASKS.add(task)
+            task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+    async def _worker_loop(self) -> None:
+        try:
+            while True:
+                item = self._pop_next()
+                if item is None:
+                    break
+                job_id, coro_factory = item
+                try:
+                    if not await _is_job_still_queued(job_id):
+                        logger.info("[JOB QUEUE] Skipping deleted/non-queued job %s.", job_id)
+                        continue
+                    await coro_factory()
+                except Exception as exc:
+                    logger.warning("[JOB QUEUE] Unhandled error in job %s: %s", job_id, exc)
+        finally:
+            self._active_workers = max(0, self._active_workers - 1)
+            if self._pending_count > 0:
+                self._maybe_spawn_workers()
+
+
+_LOOP_SCHEDULERS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _FairShareJobScheduler]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_fair_share_scheduler() -> _FairShareJobScheduler:
+    """Return the fair-share scheduler bound to the current running event loop."""
+    loop = asyncio.get_running_loop()
+    max_concurrent = max(1, int(getattr(settings, "MAX_CONCURRENT_TRACKING_JOBS", 2)))
+    scheduler = _LOOP_SCHEDULERS.get(loop)
+    if scheduler is None or scheduler.max_concurrent != max_concurrent:
+        scheduler = _FairShareJobScheduler(max_concurrent=max_concurrent)
+        _LOOP_SCHEDULERS[loop] = scheduler
+    return scheduler
+
+
+def _try_enqueue_rq(
+    job_id: str,
+    video_path: str,
+    config: Dict[str, Any],
+    source_filename: Optional[str],
+) -> bool:
+    """
+    Attempt to enqueue the tracking job onto Redis + RQ if enabled, reachable,
+    and at least one live RQ worker is listening on the target queue.
+    """
+    if not getattr(settings, "USE_RQ_WORKER", True) or not getattr(settings, "REDIS_URL", ""):
+        return False
+
+    try:
+        import redis as sync_redis
+        from rq import Queue, Worker
+
+        conn = sync_redis.Redis.from_url(
+            settings.REDIS_URL,
+            socket_connect_timeout=0.5,
+            socket_timeout=0.5,
+        )
+        queue_name = getattr(settings, "RQ_QUEUE_NAME", "mot_tracking_jobs")
+        queue = Queue(queue_name, connection=conn)
+        if Worker.count(queue=queue) <= 0:
+            return False
+
+        queue.enqueue(
+            "backend.app.workers.tracking_worker.run_rq_job",
+            job_id,
+            video_path,
+            config,
+            source_filename or "",
+            job_id=job_id,
+            job_timeout=WORKER_TIMEOUT_SECONDS,
+        )
+        logger.info("[JOB QUEUE] Enqueued job %s to Redis/RQ queue '%s'.", job_id, queue_name)
+        return True
+    except Exception as exc:
+        logger.debug("[JOB QUEUE] RQ dispatch unavailable, using bounded local queue: %s", exc)
+        return False
+
+
 class JobService:
     def __init__(
         self,
@@ -232,6 +387,30 @@ class JobService:
                 detail=f"Video asset '{req.video_id}' not found.",
             )
 
+        # Admission control: prevent one user from flooding the queue indefinitely.
+        max_queued_per_user = max(1, int(getattr(settings, "MAX_QUEUED_JOBS_PER_USER", 20)))
+        if hasattr(self.job_repo, "list_by_user"):
+            try:
+                recent_jobs = await self.job_repo.list_by_user(user_id, limit=max_queued_per_user + 5)
+                if isinstance(recent_jobs, list):
+                    active_jobs = [
+                        j
+                        for j in recent_jobs
+                        if getattr(j, "status", None) in (JobStatus.QUEUED, JobStatus.PROCESSING)
+                    ]
+                    if len(active_jobs) >= max_queued_per_user:
+                        raise HTTPException(
+                            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail=(
+                                f"Queue limit reached ({len(active_jobs)}/{max_queued_per_user} active/queued jobs). "
+                                "Wait for a running job to finish before submitting more."
+                            ),
+                        )
+            except HTTPException:
+                raise
+            except Exception:
+                pass
+
         config = {
             "conf_threshold": req.conf_threshold,
             "max_cosine_distance": req.max_cosine_distance,
@@ -247,12 +426,24 @@ class JobService:
             config=config,
         )
 
-        # Dispatch background pipeline processing task asynchronously
-        task = asyncio.create_task(
-            self._execute_pipeline(job.id, video.file_path, config, source_filename=video.filename)
+        # Dispatch via Redis + RQ when a live RQ worker is available; otherwise
+        # route through the bounded fair-share in-process queue.
+        enqueued_rq = await asyncio.to_thread(
+            _try_enqueue_rq,
+            job.id,
+            video.file_path,
+            config,
+            video.filename,
         )
-        _BACKGROUND_TASKS.add(task)
-        task.add_done_callback(_BACKGROUND_TASKS.discard)
+        if not enqueued_rq:
+            scheduler = _get_fair_share_scheduler()
+            scheduler.enqueue(
+                user_id=user_id,
+                job_id=job.id,
+                coro_factory=lambda j_id=job.id, v_path=video.file_path, cfg=config, fname=video.filename: (
+                    self._execute_pipeline(j_id, v_path, cfg, source_filename=fname)
+                ),
+            )
 
         return JobResponse.model_validate(job)
 

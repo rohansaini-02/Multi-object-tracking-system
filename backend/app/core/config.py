@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/mot_db"
     REDIS_URL: str = "redis://localhost:6379/0"
 
+    # Tracking Job Queue & Worker Concurrency
+    USE_RQ_WORKER: bool = True
+    RQ_QUEUE_NAME: str = "mot_tracking_jobs"
+    MAX_CONCURRENT_TRACKING_JOBS: int = 2
+    MAX_QUEUED_JOBS_PER_USER: int = 20
+
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000", "http://127.0.0.1:5173"]
 

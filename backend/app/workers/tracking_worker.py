@@ -50,7 +50,11 @@ def _run_pipeline(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     try:
         import torch
-        num_threads = min(8, max(2, (os.cpu_count() or 4) - 1))
+        requested_threads = payload.get("num_threads")
+        if requested_threads is not None:
+            num_threads = max(1, int(requested_threads))
+        else:
+            num_threads = min(8, max(2, (os.cpu_count() or 4) - 1))
         torch.set_num_threads(num_threads)
     except Exception:
         pass
@@ -149,6 +153,34 @@ def main() -> int:
 
     print(f"[worker] failed: {document.get('error')}", file=sys.stderr)
     return 1
+
+
+def run_rq_job(
+    job_id: str,
+    video_path: str,
+    config: Dict[str, Any],
+    source_filename: str = "",
+) -> Dict[str, Any]:
+    """
+    RQ worker entrypoint executed by a standalone ``rq worker`` process.
+
+    Runs the full async JobService pipeline lifecycle (DB status, S3/R2
+    download/upload, track result persistence) inside a fresh event loop.
+    """
+    import asyncio
+    from backend.app.services.job_service import JobService
+
+    async def _run() -> None:
+        service = JobService(job_repo=None, video_repo=None, track_result_repo=None)  # type: ignore[arg-type]
+        await service._execute_pipeline(
+            job_id=job_id,
+            video_path=video_path,
+            config=config or {},
+            source_filename=source_filename or None,
+        )
+
+    asyncio.run(_run())
+    return {"ok": True, "job_id": job_id}
 
 
 if __name__ == "__main__":
