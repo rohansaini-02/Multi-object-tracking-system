@@ -388,6 +388,7 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
           <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
             <thead style={{ position: 'sticky', top: 0, zIndex: 2, backgroundColor: '#000000' }}>
               <tr style={{ borderBottom: '1px solid var(--border-subtle)', backgroundColor: '#000000' }}>
+                <th className="font-mono" style={{ padding: '12px 12px 12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em', whiteSpace: 'nowrap', width: '56px' }}>S.NO.</th>
                 <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>VIDEO NAME</th>
                 <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>STATUS</th>
                 <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em', whiteSpace: 'nowrap' }}>PROGRESS</th>
@@ -400,20 +401,23 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
             <tbody>
               {isLoading && rows.length === 0 && (
                 <tr>
-                  <td colSpan={7} style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <td colSpan={8} style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
                     Loading tracking telemetry...
                   </td>
                 </tr>
               )}
               {!isLoading && rows.length === 0 && (
                 <tr>
-                  <td colSpan={7} style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <td colSpan={8} style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
                     No tracking jobs yet. Upload a video to dispatch your first run.
                   </td>
                 </tr>
               )}
-              {rows.map((job) => (
+              {rows.map((job, idx) => (
                 <tr key={job.id} style={{ borderBottom: '1px solid var(--border-subtle)', backgroundColor: '#000000', transition: 'background-color 0.15s ease' }}>
+                  <td className="font-mono" style={{ padding: '14px 12px 14px 16px', color: 'var(--text-muted)', fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
+                    {idx + 1}
+                  </td>
                   <td style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-primary)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <EditableVideoName
