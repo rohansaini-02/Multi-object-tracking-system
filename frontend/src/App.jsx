@@ -9,7 +9,6 @@ import LiveStreamWorkspace from './pages/LiveStreamWorkspace';
 import CCTVWorkspace from './pages/CCTVWorkspace';
 import MOT17Benchmark from './pages/MOT17Benchmark';
 import JobHistory from './pages/JobHistory';
-import ModelTraining from './pages/ModelTraining';
 import Profile from './pages/Profile';
 import Login from './pages/Login';
 
@@ -374,17 +373,6 @@ export default function App() {
         );
       case 'benchmark':
         return <MOT17Benchmark />;
-      case 'training':
-      case 'models':
-      case 'reid':
-        return (
-          <ModelTraining
-            setActivePage={setActivePage}
-            onSelectWeight={(weightPath) =>
-              setClonedConfig((prev) => ({ ...(prev || {}), reidWeights: weightPath }))
-            }
-          />
-        );
       case 'history':
         return (
           <JobHistory

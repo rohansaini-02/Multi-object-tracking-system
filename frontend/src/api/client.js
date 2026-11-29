@@ -551,42 +551,6 @@ export async function deleteVideoApi(videoId) {
   return await res.json();
 }
 
-/* ------------------------------------------------------------------ *
- * Model Training & Fine-Tuning
- * ------------------------------------------------------------------ */
-
-/** Fetch previous Re-ID model training runs / checkpoints. */
-export async function getTrainingRunsApi() {
-  try {
-    const res = await fetchWithTimeout(`${API_BASE_URL}/models/training-runs`, {
-      headers: authHeaders(),
-    });
-    if (!res.ok) throw new Error('Failed to fetch training runs.');
-    return await res.json();
-  } catch (err) {
-    console.warn('Unable to list training runs:', err.message);
-    return null;
-  }
-}
-
-/** Start a fine-tuning run for Re-ID appearance embeddings. */
-export async function startReidTrainingApi({ epochs, learning_rate, batch_size, model_type }) {
-  const res = await fetch(`${API_BASE_URL}/models/train`, {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({
-      epochs: Number(epochs) || 10,
-      learning_rate: Number(learning_rate) || 0.0003,
-      batch_size: Number(batch_size) || 32,
-      model_type: model_type || 'reid_osnet',
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(await readError(res, 'Failed to start Re-ID model training.'));
-  }
-  return await res.json();
-}
-
 /**
  * Live Tracking WebSocket URL resolver (includes JWT bearer token for authentication).
  */

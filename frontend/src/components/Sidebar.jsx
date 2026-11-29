@@ -5,7 +5,6 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
     { id: 'cctv', label: 'CCTV Live Tracking' },
     { id: 'ingest', label: 'Upload Video' },
     { id: 'workspace', label: 'Tracking Viewer' },
-    { id: 'training', label: 'Model Training' },
     { id: 'benchmark', label: 'MOT17 Benchmark' },
     { id: 'history', label: 'History' },
     { id: 'config', label: 'Settings' },
