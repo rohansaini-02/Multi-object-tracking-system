@@ -84,21 +84,23 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
 
   const rows = useMemo(
     () =>
-      jobs.map((job) => {
-        const stats = jobStats[job.id];
-        return {
-          id: job.id,
-          rawJob: job,
-          videoId: job.video_id,
-          videoName: videoNameById[job.video_id] || job.video_id || 'Unknown source',
-          status: job.status,
-          progress: job.progress ?? 0,
-          totalTracks: stats ? stats.total_tracks : '-',
-          speed: stats && stats.fps ? `${stats.fps.toFixed(2)} FPS` : '-',
-          submitted: formatRelativeTime(job.created_at),
-          error: job.error_message,
-        };
-      }),
+      [...jobs]
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .map((job) => {
+          const stats = jobStats[job.id];
+          return {
+            id: job.id,
+            rawJob: job,
+            videoId: job.video_id,
+            videoName: videoNameById[job.video_id] || job.video_id || 'Unknown source',
+            status: job.status,
+            progress: job.progress ?? 0,
+            totalTracks: stats ? stats.total_tracks : '-',
+            speed: stats && stats.fps ? `${stats.fps.toFixed(2)} FPS` : '-',
+            submitted: formatRelativeTime(job.created_at),
+            error: job.error_message,
+          };
+        }),
     [jobs, jobStats, videoNameById]
   );
 
@@ -375,10 +377,16 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
           </div>
         </div>
 
-        {/* Table */}
-        <div style={{ overflowX: 'auto' }}>
+        {/* Table (shows up to 15 latest runs by default, vertical scroll when > 15) */}
+        <div
+          style={{
+            overflowX: 'auto',
+            maxHeight: rows.length > 15 ? '840px' : 'none',
+            overflowY: rows.length > 15 ? 'auto' : 'visible',
+          }}
+        >
           <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
-            <thead>
+            <thead style={{ position: 'sticky', top: 0, zIndex: 2, backgroundColor: '#000000' }}>
               <tr style={{ borderBottom: '1px solid var(--border-subtle)', backgroundColor: '#000000' }}>
                 <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>VIDEO NAME</th>
                 <th className="font-mono" style={{ padding: '12px 16px', color: 'var(--text-muted)', fontSize: '0.7rem', letterSpacing: '0.06em' }}>STATUS</th>
