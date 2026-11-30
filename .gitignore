@@ -50,3 +50,6 @@ pyrefly.toml
 # OS
 .DS_Store
 Thumbs.db
+
+# Local-only documentation
+docs/TECH_STACK_AND_DEPLOYMENT_GUIDE.md
