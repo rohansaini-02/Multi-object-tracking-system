@@ -14,6 +14,7 @@ FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
     PORT=8080 \
     YOLO_CONFIG_DIR=/tmp/ultralytics
 
@@ -34,8 +35,10 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
-# Copy backend code, weights directory, and built frontend assets
+# Copy backend code, top-level ML packages, weights directory, and built frontend assets
 COPY backend/ ./backend/
+COPY ml/ ./ml/
+COPY modules/ ./modules/
 COPY weights/ ./weights/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
