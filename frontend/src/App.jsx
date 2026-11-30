@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import TopHeader from './components/TopHeader';
 
-import Dashboard from './pages/Dashboard';
+import Dashboard, { prefetchDashboardTelemetry, clearDashboardCache } from './pages/Dashboard';
 import UploadVideo from './pages/UploadVideo';
 import TrackingViewer from './pages/TrackingViewer';
 import LiveWebcamMOT from './pages/LiveWebcamMOT';
@@ -37,6 +37,14 @@ export default function App() {
   const [dismissedStorageWarning, setDismissedStorageWarning] = useState(false);
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const pageContentRef = useRef(null);
+
+  useEffect(() => {
+    if (pageContentRef.current) {
+      pageContentRef.current.scrollTop = 0;
+    }
+  }, [activePage]);
 
   useEffect(() => {
     if (!user) {
@@ -88,6 +96,7 @@ export default function App() {
         if (profile) {
           setUser(profile);
           setAuthNotice('');
+          prefetchDashboardTelemetry();
           setActivePage('dashboard');
         } else {
           // Token was rejected (expired / revoked) -> force a fresh sign in.
@@ -128,6 +137,7 @@ export default function App() {
   }, []);
 
   const handleAuthenticated = useCallback((profile) => {
+    prefetchDashboardTelemetry();
     setUser(profile);
     setAuthNotice('');
     setActivePage('dashboard');
@@ -135,6 +145,7 @@ export default function App() {
 
   const handleLogout = useCallback(async () => {
     await logoutApi();
+    clearDashboardCache();
     setUser(null);
     setSelectedJobId(null);
     setUploadedVideoUrl(null);
@@ -268,12 +279,59 @@ export default function App() {
         setActivePage={setActivePage}
         user={user}
         onLogout={requestLogout}
+        isOpen={isSidebarOpen}
       />
+
+      {/* Seam Toggle Button (< / >) centered on the right border of the navbar */}
+      <div style={{ position: 'relative', width: 0, height: '100vh', zIndex: 30, flexShrink: 0 }}>
+        <button
+          type="button"
+          onClick={() => setIsSidebarOpen((prev) => !prev)}
+          title={isSidebarOpen ? 'Hide navigation bar' : 'Show navigation bar'}
+          aria-label={isSidebarOpen ? 'Hide navigation bar' : 'Show navigation bar'}
+          style={{
+            position: 'absolute',
+            top: '50%',
+            left: 0,
+            transform: isSidebarOpen ? 'translate(-50%, -50%)' : 'translate(6px, -50%)',
+            width: '24px',
+            height: '40px',
+            borderRadius: '999px',
+            border: '1px solid #2E2E35',
+            backgroundColor: '#0A0A0E',
+            color: 'var(--text-primary)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.7)',
+            transition: 'transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease',
+          }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.borderColor = 'var(--border-cyan)';
+            e.currentTarget.style.backgroundColor = '#07161A';
+            e.currentTarget.style.color = 'var(--accent-cyan)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.borderColor = '#2E2E35';
+            e.currentTarget.style.backgroundColor = '#0A0A0E';
+            e.currentTarget.style.color = 'var(--text-primary)';
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            {isSidebarOpen ? (
+              <polyline points="15 18 9 12 15 6" />
+            ) : (
+              <polyline points="9 18 15 12 9 6" />
+            )}
+          </svg>
+        </button>
+      </div>
 
       {/* Main Right Content Workspace */}
       <div className="main-wrapper">
         <TopHeader activePage={activePage} setActivePage={setActivePage} />
-        <main className="page-content">
+        <main ref={pageContentRef} className="page-content">
           {isAuthenticated && storageWarning?.is_warning && !dismissedStorageWarning && (
             <div
               style={{
@@ -326,7 +384,9 @@ export default function App() {
               </div>
             </div>
           )}
-          {renderPage()}
+          <div key={isAuthenticated ? activePage : 'login'} className="page-transition">
+            {renderPage()}
+          </div>
         </main>
       </div>
 

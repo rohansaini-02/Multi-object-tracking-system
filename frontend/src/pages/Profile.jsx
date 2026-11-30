@@ -259,7 +259,7 @@ export default function Profile({ user, onLogout, onRequestLogout, onUserUpdated
 
         {/* Identity Card */}
         <div
-          className="glass-card"
+          className="glass-card glass-card-static"
           style={{
             padding: '18px 20px',
             display: 'flex',
@@ -483,7 +483,7 @@ export default function Profile({ user, onLogout, onRequestLogout, onUserUpdated
         </div>
 
         {isGoogleOnly ? (
-          <div className="glass-card" style={{ padding: '20px' }}>
+          <div className="glass-card glass-card-static" style={{ padding: '20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
                 <div
@@ -541,7 +541,7 @@ export default function Profile({ user, onLogout, onRequestLogout, onUserUpdated
             </p>
           </div>
         ) : (
-          <div className="glass-card" style={{ padding: '22px' }}>
+          <div className="glass-card glass-card-static" style={{ padding: '22px' }}>
             <form onSubmit={handlePasswordSubmit} autoComplete="off" style={{ display: 'flex', flexDirection: 'column', gap: '14px', maxWidth: '480px' }}>
               {pwdError && (
                 <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: 'rgba(244, 63, 94, 0.12)', border: '1px solid rgba(244, 63, 94, 0.35)', color: 'var(--accent-rose)', fontSize: '0.8rem' }}>
@@ -677,7 +677,7 @@ export default function Profile({ user, onLogout, onRequestLogout, onUserUpdated
           </div>
         )}
 
-        <div className="glass-card" style={{ padding: 0, overflow: 'hidden' }}>
+        <div className="glass-card glass-card-static" style={{ padding: 0, overflow: 'hidden' }}>
           {loadingSessions ? (
             <div className="font-mono" style={{ padding: '18px 20px', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
               Loading active devices...
@@ -770,7 +770,7 @@ export default function Profile({ user, onLogout, onRequestLogout, onUserUpdated
 
         {/* Sign Out Card */}
         <div
-          className="glass-card"
+          className="glass-card glass-card-static"
           style={{
             padding: '18px 20px',
             display: 'flex',

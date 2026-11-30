@@ -310,7 +310,7 @@ export default function UploadIngest({
         alignItems: 'start'
       }}>
         {/* Step 1: Video Source Asset Card */}
-        <div className="glass-card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div className="glass-card glass-card-static" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <span className="badge badge-cyan font-mono" style={{ fontSize: '0.65rem' }}>STEP 01</span>
@@ -641,7 +641,7 @@ export default function UploadIngest({
         </div>
 
         {/* Step 2: Pipeline Parameters Card */}
-        <div className="glass-card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div className="glass-card glass-card-static" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <span className="badge badge-cyan font-mono" style={{ fontSize: '0.65rem' }}>STEP 02</span>

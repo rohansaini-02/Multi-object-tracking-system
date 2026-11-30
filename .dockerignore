@@ -1,0 +1,49 @@
+# Git and IDE metadata
+.git/
+.github/
+.vscode/
+.idea/
+pyrefly.toml
+
+# Python virtualenvs and caches
+.venv/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.pytest_cache/
+
+# Frontend build artifacts and dependencies (rebuilt inside Docker Stage 1)
+frontend/node_modules/
+frontend/dist/
+
+# Local databases, logs, and runtime media
+*.db
+*.sqlite3
+*.log
+*.mp4
+*.avi
+data/uploads/*
+!data/uploads/.gitkeep
+data/outputs/*
+!data/outputs/.gitkeep
+data/results/*
+!data/results/.gitkeep
+data/mot17/*
+!data/mot17/.gitkeep
+
+# Local secrets
+.env
+.env.local
+.env.*.local
+
+# Misc tool directories
+.opencode/
+.ultralytics/
+Ultralytics/
+logs/
+docs/
+tests/
+backend/tests/

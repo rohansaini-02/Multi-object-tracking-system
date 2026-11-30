@@ -35,7 +35,7 @@ export default function Settings() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
       {/* System & Hardware Overview */}
-      <div className="glass-card" style={{ padding: '28px' }}>
+      <div className="glass-card glass-card-static" style={{ padding: '28px' }}>
         <h1 style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '6px' }}>
           System Settings &amp; Status
         </h1>
@@ -53,7 +53,7 @@ export default function Settings() {
       </div>
 
       {/* Cloudflare R2 / Object Storage & 9 GB Free-Tier Monitor */}
-      <div className="glass-card" style={{ padding: '28px' }}>
+      <div className="glass-card glass-card-static" style={{ padding: '28px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <div>
             <div className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--accent-cyan)', letterSpacing: '0.08em', fontWeight: 700, marginBottom: '4px' }}>
@@ -123,7 +123,7 @@ export default function Settings() {
       </div>
 
       {/* Enterprise Rate Limiting & Abuse Prevention Administration Matrix */}
-      <div className="glass-card" style={{ padding: '28px' }}>
+      <div className="glass-card glass-card-static" style={{ padding: '28px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '12px' }}>
           <div>
             <div className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--accent-cyan)', letterSpacing: '0.08em', fontWeight: 700, marginBottom: '4px' }}>

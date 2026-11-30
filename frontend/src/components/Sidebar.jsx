@@ -1,4 +1,4 @@
-export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
+export default function Sidebar({ activePage, setActivePage, user, onLogout, isOpen = true }) {
   const navItems = [
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'live', label: 'Live Webcam MOT' },
@@ -30,16 +30,18 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout }) {
 
   return (
     <aside style={{
-      width: '240px',
+      width: isOpen ? '240px' : '0px',
       height: '100vh',
-      backgroundColor: 'var(--bg-sidebar)',
-      backdropFilter: 'blur(20px)',
-      WebkitBackdropFilter: 'blur(20px)',
-      borderRight: '1px solid var(--border-subtle)',
+      backgroundColor: 'rgba(0, 0, 0, 0.25)',
+      borderRight: isOpen ? '1px solid var(--border-subtle)' : 'none',
       display: 'flex',
       flexDirection: 'column',
-      justify: 'space-between',
+      justifyContent: 'space-between',
       flexShrink: 0,
+      overflow: 'hidden',
+      opacity: isOpen ? 1 : 0,
+      pointerEvents: isOpen ? 'auto' : 'none',
+      transition: 'width 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s ease',
       zIndex: 10,
     }}>
       {/* Top Section */}

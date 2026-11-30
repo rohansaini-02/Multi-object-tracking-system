@@ -673,28 +673,30 @@ export default function Login({ setActivePage, onAuthenticated, notice }) {
             >
               Create Account
             </button>
-            <button
-              type="button"
-              onClick={() => switchMode('reset_password')}
-              style={{
-                flex: 1,
-                padding: '9px 12px',
-                borderRadius: '6px',
-                border: 'none',
-                background: mode === 'reset_password' ? 'rgba(0, 229, 255, 0.15)' : 'transparent',
-                color: mode === 'reset_password' ? 'var(--accent-cyan)' : 'var(--text-muted)',
-                fontWeight: mode === 'reset_password' ? 700 : 500,
-                fontSize: '0.82rem',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-              }}
-            >
-              Reset Password
-            </button>
+            {mode === 'reset_password' && (
+              <button
+                type="button"
+                onClick={() => switchMode('reset_password')}
+                style={{
+                  flex: 1,
+                  padding: '9px 12px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: 'rgba(0, 229, 255, 0.15)',
+                  color: 'var(--accent-cyan)',
+                  fontWeight: 700,
+                  fontSize: '0.82rem',
+                  cursor: 'pointer',
+                  transition: 'all 0.2s ease',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                }}
+              >
+                Reset Password
+              </button>
+            )}
             {mode === 'reset_confirm' && (
               <button
                 type="button"

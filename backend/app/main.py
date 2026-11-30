@@ -5,8 +5,10 @@ FastAPI Main Application Entry Point (with Google OAuth 2.0 & MOT Pipeline).
 import os
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from pathlib import Path
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
@@ -116,15 +118,20 @@ app = FastAPI(
 # Set up Enterprise Rate Limiting & Abuse Prevention Middleware
 app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+_configured_cors_origins = list(
+    dict.fromkeys([*_DEFAULT_CORS_ORIGINS, *(settings.BACKEND_CORS_ORIGINS or [])])
+)
+
 # Set up CORS middleware (outermost wrapper)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origins=_configured_cors_origins,
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
@@ -147,10 +154,38 @@ app.include_router(system_router, prefix=settings.API_V1_STR)
 
 
 
-@app.get("/")
-async def root():
-    return {
-        "message": "Multi-Object Tracking System API",
-        "docs": f"{settings.API_V1_STR}/docs",
-        "health": f"{settings.API_V1_STR}/health",
-    }
+_FRONTEND_DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+_FRONTEND_INDEX_FILE = _FRONTEND_DIST_DIR / "index.html"
+
+if _FRONTEND_DIST_DIR.is_dir() and _FRONTEND_INDEX_FILE.is_file():
+    _frontend_assets_dir = _FRONTEND_DIST_DIR / "assets"
+    if _frontend_assets_dir.is_dir():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(_frontend_assets_dir)),
+            name="frontend-assets",
+        )
+
+    @app.get("/")
+    async def root():
+        return FileResponse(str(_FRONTEND_INDEX_FILE))
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa_fallback(full_path: str):
+        if full_path.startswith("api/") or full_path == "api" or full_path.startswith("uploads/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+
+        dist_root = _FRONTEND_DIST_DIR.resolve()
+        candidate = (dist_root / full_path).resolve()
+        if candidate != dist_root and dist_root in candidate.parents and candidate.is_file():
+            return FileResponse(str(candidate))
+
+        return FileResponse(str(_FRONTEND_INDEX_FILE))
+else:
+    @app.get("/")
+    async def root():
+        return {
+            "message": "Multi-Object Tracking System API",
+            "docs": f"{settings.API_V1_STR}/docs",
+            "health": f"{settings.API_V1_STR}/health",
+        }

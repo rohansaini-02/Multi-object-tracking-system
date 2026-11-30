@@ -58,9 +58,10 @@ async def live_tracking_websocket(websocket: WebSocket):
     payload = decode_access_token(token) if token else None
     if not payload or not payload.get("sub"):
         logger.warning("[LiveWS] Rejected unauthenticated WebSocket connection.")
+        await websocket.accept()
         await websocket.close(
             code=status.WS_1008_POLICY_VIOLATION,
-            reason="Authentication required.",
+            reason="Authentication required. Please sign in again.",
         )
         return
 
@@ -74,6 +75,7 @@ async def live_tracking_websocket(websocket: WebSocket):
     )
     if not acquired:
         logger.warning(f"[LiveWS] Rejected connection: concurrent stream limit exceeded ({active}/{max_c})")
+        await websocket.accept()
         await websocket.close(
             code=status.WS_1008_POLICY_VIOLATION,
             reason=f"Concurrent stream limit exceeded ({active}/{max_c} active).",

@@ -236,7 +236,7 @@ export default function MOT17Benchmark() {
         gap: '12px'
       }}>
         {metricCards.map((m, idx) => (
-          <div key={idx} className="glass-card glass-card-interactive" style={{ padding: '16px' }}>
+          <div key={idx} className="glass-card glass-card-static" style={{ padding: '16px' }}>
             <div className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)', letterSpacing: '0.08em', marginBottom: '4px' }}>
               {m.label}
             </div>
@@ -251,7 +251,7 @@ export default function MOT17Benchmark() {
       </div>
 
       {/* Sequence Benchmark Records Table */}
-      <div className="glass-card" style={{ padding: '20px' }}>
+      <div className="glass-card glass-card-static" style={{ padding: '20px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <h2 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-primary)' }}>
@@ -383,7 +383,7 @@ export default function MOT17Benchmark() {
           {sequences.slice(0, 3).map((seq) => {
             const metric = latestBySequence.get(seq.sequence_id);
             return (
-              <div key={seq.sequence_id} className="glass-card glass-card-interactive" style={{ overflow: 'hidden' }}>
+              <div key={seq.sequence_id} className="glass-card glass-card-static" style={{ overflow: 'hidden' }}>
                 <div style={{
                   height: '140px',
                   background: 'linear-gradient(180deg, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.85) 100%), #050505',

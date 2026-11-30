@@ -4,7 +4,10 @@
  */
 
 export const BACKEND_BASE_URL =
-  import.meta.env?.VITE_BACKEND_BASE_URL || 'http://localhost:8000';
+  import.meta.env?.VITE_BACKEND_BASE_URL ||
+  (import.meta.env?.PROD && typeof window !== 'undefined'
+    ? window.location.origin
+    : 'http://localhost:8000');
 
 export const API_BASE_URL = `${BACKEND_BASE_URL}/api/v1`;
 

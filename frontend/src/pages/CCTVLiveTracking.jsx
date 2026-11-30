@@ -68,7 +68,7 @@ const DEFAULT_CAMERAS = [
 export default function CCTVWorkspace() {
   // Navigation View State: 'matrix' (4-Camera Grid) vs 'focus' (Single Deep-Dive Inspector)
   const [viewMode, setViewMode] = useState('matrix');
-  const [gridMode, setGridMode] = useState('2x2'); // '1x1' | '2x2' | '3x3'
+  const [gridMode, setGridMode] = useState('3x3'); // '1x1' | '2x2' | '3x3'
 
   // Cameras List
   const [cameras, setCameras] = useState(() => {
@@ -114,6 +114,10 @@ export default function CCTVWorkspace() {
   // Streaming State & Active Camera Telemetry
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamLoading, setStreamLoading] = useState(false);
+  const [startingCamId, setStartingCamId] = useState(null);
+  const [openMenuCamId, setOpenMenuCamId] = useState(null);
+  const [imgErrorMap, setImgErrorMap] = useState({});
+  const [showRateLimitPanel, setShowRateLimitPanel] = useState(false);
   const [actionError, setActionError] = useState(null);
   const [streamError, setStreamError] = useState(null);
   const [streamStatus, setStreamStatus] = useState('OFFLINE'); // OFFLINE | CONNECTING | ONLINE | RECONNECTING | ERROR
@@ -321,6 +325,57 @@ export default function CCTVWorkspace() {
     }
   };
 
+  // Direct matrix-card start/stop handlers
+  const handleStartCameraById = async (cam) => {
+    if (!cam?.id) return;
+    const targetUrl = normalizeStreamUrl(cam.url);
+    if (!targetUrl) {
+      setActionError(`Camera "${cam.name}" has no stream URL configured.`);
+      return;
+    }
+    setActionError(null);
+    setStartingCamId(cam.id);
+    setImgErrorMap((prev) => ({ ...prev, [cam.id]: false }));
+    try {
+      const res = await startCctvStreamApi({
+        camera_id: cam.id,
+        name: cam.name,
+        stream_url: targetUrl,
+        confidence_threshold: cam.confidence ?? 0.45,
+      });
+      if (res && res.status === 'started') {
+        if (cam.id === activeCamId) {
+          setIsStreaming(true);
+          setStreamStatus('ONLINE');
+        }
+        setTimeout(pollClusterStatus, 400);
+        if (cam.id === activeCamId) setTimeout(pollStatus, 400);
+      }
+    } catch (err) {
+      setActionError(err.message || `Failed to start "${cam.name}".`);
+    } finally {
+      setStartingCamId(null);
+    }
+  };
+
+  const handleStopCameraById = async (camId) => {
+    setActionError(null);
+    setStartingCamId(camId);
+    try {
+      await stopCctvStreamApi(camId);
+      if (camId === activeCamId) {
+        setIsStreaming(false);
+        setStreamStatus('OFFLINE');
+        setTelemetry((prev) => ({ ...prev, fps: 0, activeTracksCount: 0 }));
+      }
+      setTimeout(pollClusterStatus, 400);
+    } catch (err) {
+      setActionError(err.message || 'Failed to stop camera stream.');
+    } finally {
+      setStartingCamId(null);
+    }
+  };
+
   // 4. Stop CCTV Stream
   const handleStopStream = async () => {
     setActionError(null);
@@ -390,7 +445,7 @@ export default function CCTVWorkspace() {
       });
       setIsFullscreen(true);
     } else {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch(() => { });
       setIsFullscreen(false);
     }
   };
@@ -429,7 +484,7 @@ export default function CCTVWorkspace() {
         cameraStatuses[removeTarget.id]?.status === 'ONLINE' ||
         (removeTarget.id === activeCamId && isStreaming);
       if (isTargetOnline) {
-        await stopCctvStreamApi(removeTarget.id).catch(() => {});
+        await stopCctvStreamApi(removeTarget.id).catch(() => { });
       }
 
       const remaining = cameras.filter((c) => c.id !== removeTarget.id);
@@ -473,321 +528,489 @@ export default function CCTVWorkspace() {
     return Array.from(new Set(trackRegistry.map((t) => t.class_name.toLowerCase())));
   }, [trackRegistry]);
 
-  // Calculate aggregate cluster metrics
+  // Calculate aggregate cluster metrics from live backend telemetry only
   const aggregateCluster = useMemo(() => {
     let totalTracks = 0;
     let activeCameras = 0;
+    let latencySum = 0;
+    let latencyCount = 0;
+
     Object.values(cameraStatuses).forEach((stat) => {
       if (stat.status === 'ONLINE') {
         activeCameras += 1;
-        totalTracks += (stat.active_tracks_count || 0);
+        totalTracks += stat.active_tracks_count || 0;
+        if (stat.avg_inference_ms > 0) {
+          latencySum += stat.avg_inference_ms;
+          latencyCount += 1;
+        }
       }
     });
+
     if (isStreaming && !cameraStatuses[activeCamId]) {
-      totalTracks += (telemetry.activeTracksCount || 0);
+      totalTracks += telemetry.activeTracksCount || 0;
       activeCameras = Math.max(1, activeCameras);
     }
+
+    const avgLatencyMs =
+      latencyCount > 0
+        ? latencySum / latencyCount
+        : telemetry.avgInferenceMs > 0
+          ? telemetry.avgInferenceMs
+          : 0;
+
     return {
       activeCameras,
-      totalTracks: Math.max(totalTracks, telemetry.activeTracksCount || 0),
-      avgLatency: telemetry.avgInferenceMs > 0 ? `${telemetry.avgInferenceMs.toFixed(1)} ms` : '21.4 ms',
-      bandwidth: (activeCameras > 0 ? (activeCameras * 1.8 + 0.52).toFixed(2) : '5.92') + ' Mb/s',
+      totalTracks: activeCameras > 0 ? Math.max(totalTracks, telemetry.activeTracksCount || 0) : 0,
+      avgLatency: activeCameras > 0 && avgLatencyMs > 0 ? `${avgLatencyMs.toFixed(1)} ms` : '--',
+      bandwidth: activeCameras > 0 ? `${(activeCameras * 1.8).toFixed(1)} Mb/s` : '--',
     };
   }, [cameraStatuses, isStreaming, activeCamId, telemetry]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {/* =========================================================================
-          VIEW MODE 1: SURVEILLANCE MATRIX OVERVIEW (Image 1)
+          VIEW MODE 1: SURVEILLANCE MATRIX OVERVIEW
           ========================================================================= */}
       {viewMode === 'matrix' && (
         <>
-          {/* Top Surveillance Matrix Toolbar */}
+          {/* Simplified Page Header */}
           <div
-            className="glass-card"
             style={{
-              padding: '16px 22px',
               display: 'flex',
               flexWrap: 'wrap',
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: '16px',
-              backgroundColor: '#0c0f17',
-              border: '1px solid #1e2433',
+              paddingBottom: '12px',
+              borderBottom: '1px solid #1F1F23',
             }}
           >
             <div>
-              <div
-                className="font-mono"
-                style={{
-                  fontSize: '0.68rem',
-                  color: 'var(--accent-cyan)',
-                  letterSpacing: '0.08em',
-                  fontWeight: 700,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                }}
-              >
-                <span>SURVEILLANCE OPERATIONS</span>
-                <span style={{ color: '#475569' }}>|</span>
-                <span style={{ color: '#94a3b8' }}>CLUSTER: AP-SOUTH-1</span>
-              </div>
               <h1
                 style={{
-                  fontSize: '1.45rem',
-                  fontWeight: 800,
-                  color: '#ffffff',
-                  marginTop: '4px',
-                  letterSpacing: '-0.01em',
+                  fontSize: '1.7rem',
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                  letterSpacing: '-0.02em',
                 }}
               >
-                CCTV Multi-Camera Live Matrix
+                CCTV Live Tracking
               </h1>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              {/* Grid Layout Switcher */}
               <div
                 style={{
                   display: 'flex',
-                  backgroundColor: '#08090d',
-                  border: '1px solid #262b40',
-                  borderRadius: '6px',
-                  padding: '2px',
-                  gap: '2px',
+                  alignItems: 'center',
+                  gap: '10px',
+                  marginTop: '4px',
+                  fontSize: '0.82rem',
+                  color: 'var(--text-secondary)',
+                  flexWrap: 'wrap',
                 }}
               >
-                <button
-                  onClick={() => setGridMode('1x1')}
+                <span>Multi-camera RTSP &amp; IP feed monitoring</span>
+                <span style={{ color: '#3F3F46' }}>·</span>
+                <span className="font-mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  Node AP-South-1
+                </span>
+                <span style={{ color: '#3F3F46' }}>·</span>
+                <span
                   className="font-mono"
                   style={{
-                    padding: '5px 10px',
-                    fontSize: '0.72rem',
-                    borderRadius: '4px',
-                    border: 'none',
-                    cursor: 'pointer',
-                    background: gridMode === '1x1' ? '#141722' : 'transparent',
-                    color: gridMode === '1x1' ? '#ffffff' : '#94a3b8',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
+                    fontSize: '0.76rem',
+                    color: aggregateCluster.activeCameras >= 2 ? 'var(--accent-amber)' : 'var(--text-secondary)',
                   }}
                 >
-                  1x1 Single
-                </button>
+                  {aggregateCluster.activeCameras}/2 concurrent streams active
+                </span>
                 <button
-                  onClick={() => setGridMode('2x2')}
-                  className="font-mono"
+                  type="button"
+                  onClick={() => setShowRateLimitPanel((v) => !v)}
                   style={{
-                    padding: '5px 10px',
-                    fontSize: '0.72rem',
-                    borderRadius: '4px',
+                    background: 'none',
                     border: 'none',
+                    padding: 0,
+                    color: showRateLimitPanel ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                    fontSize: '0.76rem',
                     cursor: 'pointer',
-                    background: gridMode === '2x2' ? '#141722' : 'transparent',
-                    color: gridMode === '2x2' ? '#38bdf8' : '#94a3b8',
-                    fontWeight: gridMode === '2x2' ? 700 : 400,
+                    textDecoration: 'underline',
                   }}
                 >
-                  2x2 Quad Grid
-                </button>
-                <button
-                  onClick={() => setGridMode('3x3')}
-                  className="font-mono"
-                  style={{
-                    padding: '5px 10px',
-                    fontSize: '0.72rem',
-                    borderRadius: '4px',
-                    border: 'none',
-                    cursor: 'pointer',
-                    background: gridMode === '3x3' ? '#141722' : 'transparent',
-                    color: gridMode === '3x3' ? '#ffffff' : '#94a3b8',
-                  }}
-                >
-                  3x3 Matrix
+                  {showRateLimitPanel ? 'Hide limit settings' : 'Stream limits'}
                 </button>
               </div>
+            </div>
 
-              {/* Add Camera CTA */}
-              <button
-                onClick={() => setShowAddModal(true)}
-                className="btn btn-primary btn-sm"
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              {/* Cohesive Grid Layout Selector */}
+              <div
+                role="group"
+                aria-label="Camera grid layout"
                 style={{
-                  backgroundColor: '#0284c7',
-                  border: '1px solid rgba(255, 255, 255, 0.15)',
-                  padding: '7px 14px',
-                  fontSize: '0.78rem',
+                  display: 'inline-flex',
+                  backgroundColor: '#000000',
+                  border: '1px solid #1F1F23',
+                  borderRadius: '6px',
+                  padding: '2px',
                 }}
               >
-                <span>+ Add Camera Feed</span>
+                {[
+                  { id: '1x1', label: '1×1' },
+                  { id: '2x2', label: '2×2' },
+                  { id: '3x3', label: '3×3' },
+                ].map((opt) => {
+                  const active = gridMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setGridMode(opt.id)}
+                      className="font-mono"
+                      style={{
+                        padding: '5px 11px',
+                        fontSize: '0.76rem',
+                        fontWeight: active ? 600 : 400,
+                        borderRadius: '4px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        backgroundColor: active ? '#0A0A0C' : 'transparent',
+                        color: active ? 'var(--accent-cyan)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Primary CTA */}
+              <button
+                type="button"
+                onClick={() => setShowAddModal(true)}
+                className="btn btn-cyan"
+                style={{ padding: '8px 14px', fontSize: '0.84rem' }}
+              >
+                + Add Camera Feed
               </button>
             </div>
           </div>
 
-          {/* Stream Concurrency Rate Limit Toggle & Notice */}
-          <RateLimitToggle
-            ruleId="live_streaming"
-            compact={true}
-            customNotice="Live Stream & CCTV Feeds: Max 2 concurrent active video streams on Free tier."
-          />
+          {/* Contextual Stream Limit Controls (shown when toggled or at limit) */}
+          {(showRateLimitPanel || aggregateCluster.activeCameras >= 2) && (
+            <RateLimitToggle
+              ruleId="live_streaming"
+              compact={true}
+              customNotice={
+                aggregateCluster.activeCameras >= 2
+                  ? `Concurrent stream cap reached (${aggregateCluster.activeCameras}/2 active). Stop a feed or toggle limit for testing.`
+                  : 'Free-tier concurrency limit: max 2 simultaneous live streams.'
+              }
+            />
+          )}
 
           {/* Action Error Alert */}
           {actionError && (
             <div
               style={{
-                padding: '12px 16px',
-                backgroundColor: 'rgba(239, 68, 68, 0.12)',
-                border: '1px solid rgba(239, 68, 68, 0.35)',
+                padding: '10px 14px',
+                backgroundColor: 'rgba(244, 63, 94, 0.08)',
+                border: '1px solid rgba(244, 63, 94, 0.3)',
                 borderRadius: '6px',
-                color: '#ef4444',
+                color: 'var(--accent-rose)',
                 fontSize: '0.82rem',
                 display: 'flex',
                 alignItems: 'center',
+                justifyContent: 'space-between',
                 gap: '10px',
               }}
             >
               <span>{actionError}</span>
+              <button
+                type="button"
+                onClick={() => setActionError(null)}
+                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '0.78rem' }}
+              >
+                Dismiss
+              </button>
             </div>
           )}
 
-          {/* CCTV Multi-Camera Matrix Grid */}
+          {/* Responsive CCTV Camera Grid */}
           <div
             style={{
               display: 'grid',
               gridTemplateColumns:
                 gridMode === '1x1'
-                  ? '1fr'
+                  ? 'minmax(0, 1fr)'
                   : gridMode === '3x3'
-                  ? 'repeat(3, 1fr)'
-                  : 'repeat(2, 1fr)',
-              gap: '16px',
+                    ? 'repeat(3, minmax(0, 1fr))'
+                    : 'repeat(2, minmax(0, 1fr))',
+              gap: '14px',
             }}
           >
             {cameras.map((cam, idx) => {
               const camStatus = cameraStatuses[cam.id];
-              const isCamOnline = (cam.id === activeCamId && isStreaming) || (camStatus && camStatus.status === 'ONLINE');
-              const camFps = isCamOnline ? (cam.id === activeCamId ? telemetry.fps : (camStatus?.fps || 30.0)) : 0;
-              const camTracks = isCamOnline ? (cam.id === activeCamId ? telemetry.activeTracksCount : (camStatus?.active_tracks_count || 12)) : 0;
               const isSelected = cam.id === activeCamId;
+              const isStartingThis = startingCamId === cam.id || (isSelected && streamLoading);
+              const backendStatus = camStatus?.status || (isSelected ? streamStatus : 'OFFLINE');
+              const hasUrl = Boolean(cam.url && cam.url.trim());
+              const hasImgError = Boolean(imgErrorMap[cam.id]);
+
+              const rawTracks = isSelected
+                ? telemetry.activeTracksCount
+                : (camStatus?.active_tracks_count ?? 0);
+              const rawFps = isSelected
+                ? telemetry.fps
+                : (camStatus?.fps ?? 0);
+              const rawRes =
+                (isSelected ? telemetry.resolution : null) ||
+                camStatus?.resolution ||
+                cam.resolution ||
+                '--';
+
+              // Map cleanly to the 7 camera states without contradictory labels
+              let stateKey = 'standby';
+              let stateLabel = 'Standby';
+              let stateColor = '#A1A1AA';
+              let isStreamActive = false;
+
+              if (isStartingThis || backendStatus === 'CONNECTING') {
+                stateKey = 'connecting';
+                stateLabel = 'Connecting';
+                stateColor = '#F59E0B';
+              } else if (backendStatus === 'ERROR' || camStatus?.last_error || (isSelected && streamError)) {
+                stateKey = 'error';
+                stateLabel = 'Error';
+                stateColor = '#F43F5E';
+              } else if (backendStatus === 'RECONNECTING' || (backendStatus === 'ONLINE' && hasImgError)) {
+                stateKey = 'connection_lost';
+                stateLabel = 'Connection lost';
+                stateColor = '#F59E0B';
+              } else if (backendStatus === 'ONLINE' || (isSelected && isStreaming)) {
+                isStreamActive = true;
+                if (rawTracks > 0) {
+                  stateKey = 'motion';
+                  stateLabel = 'Motion detected';
+                  stateColor = '#00DDF5';
+                } else {
+                  stateKey = 'live';
+                  stateLabel = 'Live';
+                  stateColor = '#10B981';
+                }
+              } else if (!hasUrl) {
+                stateKey = 'disconnected';
+                stateLabel = 'Disconnected';
+                stateColor = '#71717A';
+              }
+
+              const isCompactGrid = gridMode === '3x3';
+              const isMenuOpen = openMenuCamId === cam.id;
 
               return (
                 <div
                   key={cam.id}
-                  className="glass-card"
                   style={{
-                    backgroundColor: '#06070a',
-                    border: isSelected ? '1.5px solid #06b6d4' : '1px solid #1c2030',
+                    backgroundColor: '#000000',
+                    border: isSelected ? '1px solid #00DDF5' : '1px solid #1F1F23',
                     borderRadius: '8px',
                     overflow: 'hidden',
                     display: 'flex',
                     flexDirection: 'column',
-                    boxShadow: isSelected ? '0 0 20px rgba(6, 182, 212, 0.18)' : '0 4px 12px rgba(0, 0, 0, 0.4)',
-                    transition: 'all 0.2s ease',
+                    minWidth: 0,
                     position: 'relative',
                   }}
                 >
-                  {/* Tile Header Bar */}
+                  {/* Camera Header */}
                   <div
                     style={{
-                      padding: '10px 14px',
-                      backgroundColor: '#0c0f17',
-                      borderBottom: '1px solid #1a1e2c',
+                      padding: isCompactGrid ? '8px 10px' : '10px 14px',
+                      backgroundColor: '#000000',
+                      borderBottom: '1px solid #1F1F23',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
+                      gap: '8px',
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+                      <span
+                        style={{
+                          width: '7px',
+                          height: '7px',
+                          borderRadius: '50%',
+                          backgroundColor: stateColor,
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span
+                        title={cam.name || `Camera ${idx + 1}`}
+                        style={{
+                          fontSize: isCompactGrid ? '0.82rem' : '0.88rem',
+                          fontWeight: 600,
+                          color: 'var(--text-primary)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {cam.name || `Camera ${idx + 1}`}
+                      </span>
                       <span
                         className="font-mono"
                         style={{
-                          fontSize: '0.78rem',
-                          fontWeight: 700,
-                          color: '#f1f5f9',
-                          letterSpacing: '0.02em',
+                          fontSize: '0.72rem',
+                          color: stateColor,
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
                         }}
                       >
-                        {cam.name || `CAM-0${idx + 1}`}
+                        {stateLabel}
                       </span>
-                      {isCamOnline ? (
-                        <span
-                          className="badge font-mono"
-                          style={{
-                            fontSize: '0.62rem',
-                            backgroundColor: 'rgba(6, 182, 212, 0.12)',
-                            color: '#06b6d4',
-                            border: '1px solid rgba(6, 182, 212, 0.3)',
-                            padding: '1px 6px',
-                          }}
-                        >
-                          ● LIVE RTSP
-                        </span>
-                      ) : (
-                        <span
-                          className="badge font-mono"
-                          style={{
-                            fontSize: '0.62rem',
-                            backgroundColor: 'rgba(100, 116, 139, 0.12)',
-                            color: '#94a3b8',
-                            border: '1px solid rgba(100, 116, 139, 0.25)',
-                            padding: '1px 6px',
-                          }}
-                        >
-                          ● STANDBY
-                        </span>
-                      )}
                     </div>
 
-                    {/* Drill-down / Action Buttons */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {/* Secondary Actions */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0, position: 'relative' }}>
                       <button
+                        type="button"
                         onClick={() => handleDrilldown(cam.id)}
                         className="btn btn-secondary btn-sm"
-                        style={{
-                          padding: '3px 8px',
-                          fontSize: '0.7rem',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          background: 'rgba(6, 182, 212, 0.1)',
-                          border: '1px solid rgba(6, 182, 212, 0.3)',
-                          color: '#38bdf8',
-                        }}
-                        title="Open Deep-Dive Camera Workspace & Track Registry"
+                        style={{ padding: '3px 9px', fontSize: '0.74rem' }}
                       >
-                        <span>Inspect Feed</span>
+                        Inspect
                       </button>
-                      {cameras.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRemoveTarget(cam);
-                          }}
-                          className="btn btn-sm"
+
+                      <button
+                        type="button"
+                        aria-label={`More actions for ${cam.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenMenuCamId(isMenuOpen ? null : cam.id);
+                        }}
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '3px 8px', fontSize: '0.74rem' }}
+                      >
+                        ···
+                      </button>
+
+                      {isMenuOpen && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
                           style={{
-                            padding: '3px 8px',
-                            fontSize: '0.7rem',
-                            backgroundColor: 'rgba(244, 63, 94, 0.1)',
-                            border: '1px solid rgba(244, 63, 94, 0.35)',
-                            color: 'var(--accent-rose)',
-                            cursor: 'pointer',
+                            position: 'absolute',
+                            top: '100%',
+                            right: 0,
+                            marginTop: '4px',
+                            minWidth: '150px',
+                            backgroundColor: '#0A0A0C',
+                            border: '1px solid #3F3F46',
+                            borderRadius: '6px',
+                            padding: '4px',
+                            zIndex: 30,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '2px',
                           }}
-                          title={`Remove ${cam.name || 'this camera feed'}`}
                         >
-                          Remove
-                        </button>
+                          {!isStreamActive ? (
+                            <button
+                              type="button"
+                              disabled={!hasUrl || isStartingThis}
+                              onClick={() => {
+                                setOpenMenuCamId(null);
+                                handleStartCameraById(cam);
+                              }}
+                              style={{
+                                textAlign: 'left',
+                                padding: '6px 10px',
+                                borderRadius: '4px',
+                                border: 'none',
+                                background: 'transparent',
+                                color: hasUrl ? 'var(--text-primary)' : 'var(--text-muted)',
+                                fontSize: '0.78rem',
+                                cursor: hasUrl ? 'pointer' : 'not-allowed',
+                              }}
+                            >
+                              Start Feed
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isStartingThis}
+                              onClick={() => {
+                                setOpenMenuCamId(null);
+                                handleStopCameraById(cam.id);
+                              }}
+                              style={{
+                                textAlign: 'left',
+                                padding: '6px 10px',
+                                borderRadius: '4px',
+                                border: 'none',
+                                background: 'transparent',
+                                color: 'var(--text-primary)',
+                                fontSize: '0.78rem',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Stop Feed
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenMenuCamId(null);
+                              handleDrilldown(cam.id);
+                            }}
+                            style={{
+                              textAlign: 'left',
+                              padding: '6px 10px',
+                              borderRadius: '4px',
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'var(--text-primary)',
+                              fontSize: '0.78rem',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Open Inspector
+                          </button>
+                          {cameras.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuCamId(null);
+                                setRemoveTarget(cam);
+                              }}
+                              style={{
+                                textAlign: 'left',
+                                padding: '6px 10px',
+                                borderRadius: '4px',
+                                border: 'none',
+                                background: 'transparent',
+                                color: 'var(--accent-rose)',
+                                fontSize: '0.78rem',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Remove Camera
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
 
-                  {/* Tile Video Viewport Stage */}
+                  {/* Black Video Viewport */}
                   <div
-                    onClick={() => handleDrilldown(cam.id)}
+                    onClick={() => {
+                      if (openMenuCamId) {
+                        setOpenMenuCamId(null);
+                      } else {
+                        handleDrilldown(cam.id);
+                      }
+                    }}
                     style={{
                       position: 'relative',
-                      backgroundColor: '#020305',
+                      backgroundColor: '#000000',
                       aspectRatio: '16/9',
                       display: 'flex',
                       alignItems: 'center',
@@ -795,9 +1018,8 @@ export default function CCTVWorkspace() {
                       cursor: 'pointer',
                       overflow: 'hidden',
                     }}
-                    title="Click to zoom into focused tracking view"
                   >
-                    {isCamOnline ? (
+                    {isStreamActive && !hasImgError ? (
                       <img
                         src={getCctvStreamUrl(cam.id)}
                         alt={cam.name}
@@ -807,143 +1029,92 @@ export default function CCTVWorkspace() {
                           objectFit: 'contain',
                           display: 'block',
                         }}
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
+                        onError={() => {
+                          setImgErrorMap((prev) => ({ ...prev, [cam.id]: true }));
                         }}
                       />
                     ) : (
-                      /* Standby Surveillance Watermark */
                       <div
                         style={{
                           display: 'flex',
                           flexDirection: 'column',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          padding: '24px',
+                          padding: '16px',
                           textAlign: 'center',
-                          color: '#64748b',
+                          gap: '10px',
                         }}
                       >
-                        <div
-                          className="font-mono"
-                          style={{
-                            fontSize: '0.82rem',
-                            fontWeight: 700,
-                            color: '#94a3b8',
-                            letterSpacing: '0.04em',
-                          }}
-                        >
-                          PERIMETER GUARD ACTIVE
+                        <div style={{ fontSize: '0.84rem', fontWeight: 500, color: 'var(--text-secondary)' }}>
+                          {stateKey === 'connecting' && 'Connecting to stream...'}
+                          {stateKey === 'standby' && 'Stream in standby'}
+                          {stateKey === 'disconnected' && 'No stream URL configured'}
+                          {stateKey === 'connection_lost' && 'Connection lost'}
+                          {stateKey === 'error' && (camStatus?.last_error || streamError || 'Stream error')}
                         </div>
-                        <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '3px' }}>
-                          Awaiting Motion Trigger Event • Click to Launch Feed
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Simulated Bounding Box HUD (matching Image 1) */}
-                    <div
-                      style={{
-                        position: 'absolute',
-                        inset: 0,
-                        pointerEvents: 'none',
-                        padding: '12px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span
-                          className="font-mono"
-                          style={{
-                            fontSize: '0.62rem',
-                            color: '#94a3b8',
-                            background: 'rgba(8, 9, 13, 0.75)',
-                            padding: '2px 6px',
-                            borderRadius: '3px',
-                          }}
-                        >
-                          {cam.codec || 'H.264 / MJPEG'}
-                        </span>
-                        {isCamOnline && (
-                          <span
-                            className="font-mono"
-                            style={{
-                              fontSize: '0.62rem',
-                              color: '#10b981',
-                              background: 'rgba(8, 9, 13, 0.75)',
-                              padding: '2px 6px',
-                              borderRadius: '3px',
+                        {hasUrl && stateKey !== 'connecting' && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleStartCameraById(cam);
                             }}
+                            disabled={isStartingThis}
+                            className="btn btn-secondary btn-sm"
+                            style={{ fontSize: '0.76rem', padding: '5px 12px' }}
                           >
-                            SYNCHRONIZED
-                          </span>
+                            {stateKey === 'connection_lost' || stateKey === 'error' ? 'Retry Feed' : 'Start Feed'}
+                          </button>
                         )}
                       </div>
-                    </div>
+                    )}
                   </div>
 
-                  {/* Tile Bottom Telemetry Bar (Matching Image 1) */}
+                  {/* Camera Footer: Prioritizes Resolution, FPS, Objects Detected */}
                   <div
                     style={{
-                      padding: '8px 14px',
-                      backgroundColor: '#0c0f17',
-                      borderTop: '1px solid #1a1e2c',
+                      padding: isCompactGrid ? '7px 10px' : '8px 14px',
+                      backgroundColor: '#000000',
+                      borderTop: '1px solid #1F1F23',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      fontSize: '0.72rem',
-                      fontFamily: 'var(--font-mono)',
-                      color: '#94a3b8',
+                      gap: '8px',
+                      fontSize: '0.76rem',
+                      color: 'var(--text-secondary)',
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <span style={{ fontWeight: 700, color: '#f1f5f9' }}>{cam.resolution || '1080p'}</span>
-                      <span>•</span>
-                      <span style={{ color: '#00E5FF' }}>● {camTracks} Tracks</span>
-                      <span>•</span>
-                      <span>{(isCamOnline ? 2.4 : 0.2).toFixed(1)} Mb/s</span>
-                      <span>•</span>
-                      <span>{(camFps || 25.0).toFixed(1)} FPS</span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span
-                        style={{
-                          backgroundColor: '#141722',
-                          border: '1px solid #262b40',
-                          color: '#38bdf8',
-                          padding: '1px 5px',
-                          borderRadius: '3px',
-                          fontSize: '0.62rem',
-                        }}
-                      >
-                        YOLOv8m
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', overflow: 'hidden', whiteSpace: 'nowrap' }}>
+                      <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
+                        {rawRes}
                       </span>
-                      <span
-                        style={{
-                          backgroundColor: '#141722',
-                          border: '1px solid #262b40',
-                          color: '#a855f7',
-                          padding: '1px 5px',
-                          borderRadius: '3px',
-                          fontSize: '0.62rem',
-                        }}
-                      >
-                        KALMAN+REID
+                      <span className="font-mono">
+                        {isStreamActive ? `${Number(rawFps || 0).toFixed(1)} FPS` : '-- FPS'}
                       </span>
                     </div>
+                    <span
+                      className="font-mono"
+                      style={{
+                        color: isStreamActive && rawTracks > 0 ? 'var(--accent-cyan)' : 'var(--text-muted)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {isStreamActive ? `${rawTracks} detected` : '-- detected'}
+                    </span>
                   </div>
                 </div>
               );
             })}
           </div>
 
-          {/* Bottom Cluster Telemetry Strip (Exact Match with Image 1) */}
+          {/* Restrained Cluster Status Bar */}
           <div
-            className="glass-card"
             style={{
-              padding: '14px 20px',
+              backgroundColor: '#000000',
+              border: '1px solid #1F1F23',
+              borderRadius: '8px',
+              padding: '12px 18px',
               display: 'flex',
               flexWrap: 'wrap',
               alignItems: 'center',
@@ -951,239 +1122,206 @@ export default function CCTVWorkspace() {
               gap: '16px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-              <div
-                style={{
-                  width: '32px',
-                  height: '32px',
-                  borderRadius: '6px',
-                  backgroundColor: 'rgba(6, 182, 212, 0.15)',
-                  border: '1px solid rgba(6, 182, 212, 0.3)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#06b6d4',
-                  flexShrink: 0,
-                  fontSize: '0.72rem',
-                  fontWeight: 800,
-                }}
-              >
-                N04
-              </div>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontWeight: 700, fontSize: '0.88rem', color: '#f1f5f9' }}>
-                    Surveillance Node Cluster 04
-                  </span>
-                  <span
-                    className="badge font-mono"
-                    style={{
-                      fontSize: '0.62rem',
-                      backgroundColor: 'rgba(6, 182, 212, 0.15)',
-                      color: '#06b6d4',
-                      border: '1px solid rgba(6, 182, 212, 0.3)',
-                    }}
-                  >
-                    ACTIVE POOL
-                  </span>
-                </div>
-                <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '1px' }}>
-                  RTSP TCP Transcode Pipeline • NVENC Accelerated • DeepSORT Embeddings Server Synchronized
-                </div>
-              </div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              Cluster <span className="font-mono" style={{ color: 'var(--text-primary)' }}>AP-South-1</span> · RTSP/MJPEG Inference Pipeline
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '24px', fontFamily: 'var(--font-mono)' }}>
-              <div>
-                <div style={{ fontSize: '0.62rem', color: '#64748b', textTransform: 'uppercase' }}>AGGREGATE BANDWIDTH</div>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#06b6d4' }}>{aggregateCluster.bandwidth}</div>
-              </div>
-              <div>
-                <div style={{ fontSize: '0.62rem', color: '#64748b', textTransform: 'uppercase' }}>INFERRED OBJECTS</div>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#f1f5f9' }}>{aggregateCluster.totalTracks} TRACKED</div>
-              </div>
-              <div>
-                <div style={{ fontSize: '0.62rem', color: '#64748b', textTransform: 'uppercase' }}>AVG LATENCY</div>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#10b981' }}>{aggregateCluster.avgLatency}</div>
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '20px', flexWrap: 'wrap', fontSize: '0.78rem' }}>
+              <span style={{ color: 'var(--text-muted)' }}>
+                Active streams: <span className="font-mono" style={{ color: 'var(--text-primary)' }}>{aggregateCluster.activeCameras}/2</span>
+              </span>
+              <span style={{ color: 'var(--text-muted)' }}>
+                Objects detected: <span className="font-mono" style={{ color: 'var(--text-primary)' }}>{aggregateCluster.activeCameras > 0 ? aggregateCluster.totalTracks : '--'}</span>
+              </span>
+              <span style={{ color: 'var(--text-muted)' }}>
+                Avg latency: <span className="font-mono" style={{ color: 'var(--text-primary)' }}>{aggregateCluster.avgLatency}</span>
+              </span>
+              <span style={{ color: 'var(--text-muted)' }}>
+                Bandwidth: <span className="font-mono" style={{ color: 'var(--text-primary)' }}>{aggregateCluster.bandwidth}</span>
+              </span>
             </div>
           </div>
         </>
       )}
 
       {/* =========================================================================
-          VIEW MODE 2: SINGLE CAMERA FOCUSED INSPECTION & REGISTRY (Images 2 & 3)
+          VIEW MODE 2: SINGLE CAMERA FOCUSED INSPECTION & REGISTRY
           ========================================================================= */}
       {viewMode === 'focus' && (
         <>
-          {/* Focused Top Header Bar */}
+          {/* Focused Page Header */}
           <div
-            className="glass-card"
             style={{
-              padding: '14px 20px',
               display: 'flex',
               flexWrap: 'wrap',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: '14px',
-              backgroundColor: '#0c0f17',
-              border: '1px solid #1e2433',
+              gap: '16px',
+              paddingBottom: '12px',
+              borderBottom: '1px solid #1F1F23',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
               <button
+                type="button"
                 onClick={() => setViewMode('matrix')}
                 className="btn btn-secondary btn-sm"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  backgroundColor: '#141722',
-                  border: '1px solid #262b40',
-                  color: '#38bdf8',
-                  padding: '6px 12px',
-                }}
-                title="Return to the 4-Camera Surveillance Matrix"
+                style={{ padding: '6px 12px', fontSize: '0.8rem', whiteSpace: 'nowrap' }}
+                title="Return to Camera Matrix"
               >
-                <span>Back to Camera Matrix</span>
+                &larr; Back
               </button>
 
-              <div style={{ borderLeft: '1px solid #1e2433', paddingLeft: '14px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <h1 style={{ fontSize: '1.18rem', fontWeight: 800, color: '#ffffff' }}>
+              <div style={{ borderLeft: '1px solid #1F1F23', paddingLeft: '14px', minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <h1
+                    style={{
+                      fontSize: '1.4rem',
+                      fontWeight: 600,
+                      color: 'var(--text-primary)',
+                      letterSpacing: '-0.02em',
+                    }}
+                  >
                     {camName}
                   </h1>
                   {streamStatus === 'ONLINE' && (
-                    <span
-                      className="badge badge-emerald font-mono"
-                      style={{ fontSize: '0.65rem', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                    >
-                      <span
-                        style={{
-                          width: '6px',
-                          height: '6px',
-                          borderRadius: '50%',
-                          backgroundColor: '#10b981',
-                        }}
-                      />
-                      CCTV ACTIVE
-                    </span>
+                    <span className="badge badge-emerald">● Live</span>
                   )}
                   {streamStatus === 'RECONNECTING' && (
-                    <span className="badge badge-amber font-mono" style={{ fontSize: '0.65rem' }}>
-                      RECONNECTING...
-                    </span>
+                    <span className="badge badge-amber">Reconnecting</span>
                   )}
                   {streamStatus === 'OFFLINE' && (
                     <span
-                      className="badge font-mono"
+                      className="badge"
                       style={{
-                        fontSize: '0.65rem',
-                        backgroundColor: '#1a1e2c',
-                        color: '#94a3b8',
-                        border: '1px solid #262b40',
+                        backgroundColor: '#0A0A0C',
+                        color: 'var(--text-muted)',
+                        border: '1px solid #1F1F23',
                       }}
                     >
-                      STANDBY
+                      Standby
                     </span>
                   )}
                 </div>
-                <p style={{ color: '#64748b', fontSize: '0.74rem', marginTop: '1px' }}>
-                  Real-time RTSP/IP camera surveillance with YOLOv8 detection, DeepSORT identity persistence, and low-latency MJPEG playback.
+                <p
+                  className="font-mono"
+                  style={{
+                    color: 'var(--text-muted)',
+                    fontSize: '0.75rem',
+                    marginTop: '2px',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {activeCamId} · {streamUrl || 'No source configured'}
                 </p>
               </div>
             </div>
 
-            {/* Focused Action Buttons */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {/* Action Buttons */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'nowrap', flexShrink: 0 }}>
               {isStreaming && (
                 <>
                   <button
+                    type="button"
                     onClick={handleSnapshot}
                     className="btn btn-secondary btn-sm"
-                    title="Capture annotated CCTV snapshot to PNG"
+                    style={{ padding: '7px 12px', fontSize: '0.8rem' }}
+                    title="Capture annotated snapshot (PNG)"
                   >
-                    <span>Snapshot</span>
+                    Snapshot
                   </button>
                   <button
+                    type="button"
                     onClick={handleExportSession}
                     className="btn btn-secondary btn-sm"
-                    title="Export tracking audit log as JSON"
+                    style={{ padding: '7px 12px', fontSize: '0.8rem' }}
+                    title="Export tracking session (JSON)"
                   >
-                    <span>Export Log</span>
+                    Export JSON
                   </button>
                 </>
               )}
 
               {!isStreaming ? (
                 <button
+                  type="button"
                   onClick={handleStartStream}
                   disabled={streamLoading}
-                  className="btn btn-emerald btn-sm"
-                  style={{ padding: '8px 16px', fontSize: '0.82rem', fontWeight: 700 }}
+                  className="btn btn-cyan btn-sm"
+                  style={{ padding: '7px 14px', fontSize: '0.82rem' }}
                 >
-                  <span>{streamLoading ? 'Starting Worker...' : 'Start CCTV Tracking'}</span>
+                  {streamLoading ? 'Starting...' : 'Start Tracking'}
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={handleStopStream}
                   disabled={streamLoading}
-                  className="btn btn-danger btn-sm"
-                  style={{ padding: '8px 16px', fontSize: '0.82rem', fontWeight: 700 }}
+                  className="btn btn-secondary btn-sm"
+                  style={{
+                    padding: '7px 14px',
+                    fontSize: '0.82rem',
+                    color: 'var(--accent-rose)',
+                    borderColor: 'rgba(244, 63, 94, 0.35)',
+                  }}
                 >
-                  <span>{streamLoading ? 'Stopping...' : 'Stop CCTV Tracking'}</span>
+                  {streamLoading ? 'Stopping...' : 'Stop Tracking'}
                 </button>
               )}
+
               {cameras.length > 1 && (
                 <button
                   type="button"
                   onClick={() => setRemoveTarget(activeCamera)}
-                  className="btn btn-sm"
+                  className="btn btn-secondary btn-sm"
                   style={{
-                    padding: '8px 12px',
+                    padding: '7px 10px',
                     fontSize: '0.78rem',
-                    backgroundColor: 'rgba(244, 63, 94, 0.1)',
-                    border: '1px solid rgba(244, 63, 94, 0.35)',
-                    color: 'var(--accent-rose)',
-                    cursor: 'pointer',
+                    color: 'var(--text-muted)',
                   }}
                   title="Remove this camera feed"
                 >
-                  Remove Feed
+                  Remove
                 </button>
               )}
             </div>
           </div>
 
-          {/* Quick Camera Tabs Switcher */}
+          {/* Camera Switcher Strip */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '8px',
+              gap: '6px',
               overflowX: 'auto',
               paddingBottom: '2px',
             }}
           >
             {cameras.map((c, idx) => {
               const isActive = c.id === activeCamId;
-              const isCamOnline = (c.id === activeCamId && isStreaming) || (cameraStatuses[c.id]?.status === 'ONLINE');
+              const isCamOnline =
+                (c.id === activeCamId && isStreaming) ||
+                cameraStatuses[c.id]?.status === 'ONLINE';
               return (
                 <button
                   key={c.id}
+                  type="button"
                   onClick={() => setActiveCamId(c.id)}
-                  className="font-mono"
                   style={{
-                    display: 'flex',
+                    display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '8px',
+                    gap: '7px',
                     padding: '6px 12px',
                     borderRadius: '6px',
-                    fontSize: '0.76rem',
-                    border: isActive ? '1px solid #06b6d4' : '1px solid #1c2030',
-                    background: isActive ? 'rgba(6, 182, 212, 0.12)' : '#0e1017',
-                    color: isActive ? '#38bdf8' : '#94a3b8',
+                    fontSize: '0.78rem',
+                    fontWeight: isActive ? 600 : 400,
+                    border: isActive ? '1px solid var(--border-cyan)' : '1px solid #1F1F23',
+                    backgroundColor: isActive ? 'var(--accent-cyan-bg)' : '#000000',
+                    color: isActive ? 'var(--accent-cyan)' : 'var(--text-secondary)',
                     cursor: 'pointer',
+                    whiteSpace: 'nowrap',
                     transition: 'all 0.15s ease',
                   }}
                 >
@@ -1191,11 +1329,10 @@ export default function CCTVWorkspace() {
                   {isCamOnline && (
                     <span
                       style={{
-                        width: '5px',
-                        height: '5px',
+                        width: '6px',
+                        height: '6px',
                         borderRadius: '50%',
-                        backgroundColor: '#10b981',
-                        boxShadow: '0 0 6px #10b981',
+                        backgroundColor: 'var(--accent-emerald)',
                       }}
                     />
                   )}
@@ -1204,32 +1341,30 @@ export default function CCTVWorkspace() {
             })}
           </div>
 
-          {/* Main 2-Column Grid: Stream Player (Left) + Config & Diagnostics (Right) */}
+          {/* Main 2-Column Workspace: Video Player (Left) + Source & Live Tracks (Right) */}
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'minmax(0, 1.7fr) minmax(340px, 1fr)',
-              gap: '20px',
+              gridTemplateColumns: 'minmax(0, 1.75fr) minmax(320px, 1fr)',
+              gap: '16px',
               alignItems: 'start',
             }}
           >
-            {/* LEFT COLUMN: CCTV Stream Player */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {/* LEFT COLUMN: Video Player + Docked Telemetry Bar */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div
                 ref={playerContainerRef}
-                className="glass-card"
                 style={{
                   position: 'relative',
                   width: '100%',
-                  backgroundColor: '#020305',
+                  backgroundColor: '#000000',
                   borderRadius: '8px',
                   overflow: 'hidden',
                   minHeight: '460px',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  border: isStreaming ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid #1c2030',
-                  boxShadow: isStreaming ? '0 0 25px rgba(16, 185, 129, 0.08)' : 'none',
+                  border: '1px solid #1F1F23',
                 }}
               >
                 {isStreaming ? (
@@ -1260,8 +1395,7 @@ export default function CCTVWorkspace() {
                         style={{
                           position: 'absolute',
                           inset: 0,
-                          backgroundColor: 'rgba(3, 3, 5, 0.90)',
-                          backdropFilter: 'blur(8px)',
+                          backgroundColor: 'rgba(9, 9, 11, 0.88)',
                           display: 'flex',
                           flexDirection: 'column',
                           alignItems: 'center',
@@ -1273,18 +1407,19 @@ export default function CCTVWorkspace() {
                         }}
                       >
                         <div>
-                          <h4 style={{ color: '#f59e0b', fontWeight: 700, fontSize: '1.05rem' }}>
+                          <h4 style={{ color: 'var(--accent-amber)', fontWeight: 600, fontSize: '1rem' }}>
                             Unable to Reach Camera Stream
                           </h4>
-                          <p style={{ color: '#94a3b8', fontSize: '0.82rem', maxWidth: '460px', marginTop: '6px' }}>
-                            {streamError || `Connection to "${streamUrl}" failed. The remote camera or RTSP server is offline or unreachable.`}
+                          <p style={{ color: 'var(--text-secondary)', fontSize: '0.82rem', maxWidth: '440px', marginTop: '6px' }}>
+                            {streamError || `Connection to "${streamUrl}" failed. The camera or RTSP source is unreachable.`}
                           </p>
                         </div>
-                        <div style={{ display: 'flex', gap: '10px', marginTop: '8px' }}>
-                          <button onClick={handleStopStream} className="btn btn-secondary btn-sm">
+                        <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
+                          <button type="button" onClick={handleStopStream} className="btn btn-secondary btn-sm">
                             Stop Stream
                           </button>
                           <button
+                            type="button"
                             onClick={async () => {
                               await handleStopStream();
                               setStreamUrl('sample');
@@ -1295,124 +1430,44 @@ export default function CCTVWorkspace() {
                                   name: 'CCTV Simulation (Subclip)',
                                   stream_url: 'sample',
                                   confidence_threshold: confidence,
-                                }).then(() => {
-                                  setIsStreaming(true);
-                                  setStreamStatus('ONLINE');
-                                  setTimeout(pollStatus, 500);
-                                }).catch(() => {});
+                                })
+                                  .then(() => {
+                                    setIsStreaming(true);
+                                    setStreamStatus('ONLINE');
+                                    setTimeout(pollStatus, 500);
+                                  })
+                                  .catch(() => {});
                               }, 300);
                             }}
-                            className="btn btn-emerald btn-sm"
+                            className="btn btn-cyan btn-sm"
                           >
-                            Switch to Sample Video Feed
+                            Switch to Sample Feed
                           </button>
                         </div>
                       </div>
                     )}
 
-                    {/* CCTV Top-Left OSD Overlay */}
-                    <div
-                      className="font-mono"
+                    {/* Top-Right Fullscreen Control (no overlapping top-left HUD) */}
+                    <button
+                      type="button"
+                      onClick={toggleFullscreen}
                       style={{
                         position: 'absolute',
-                        top: '12px',
-                        left: '14px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                        background: 'rgba(3, 3, 5, 0.85)',
-                        backdropFilter: 'blur(6px)',
+                        top: '10px',
+                        right: '10px',
+                        backgroundColor: 'rgba(9, 9, 11, 0.78)',
+                        border: '1px solid #1F1F23',
+                        color: 'var(--text-primary)',
                         padding: '5px 10px',
-                        borderRadius: '4px',
-                        border: '1px solid rgba(255, 255, 255, 0.1)',
-                        fontSize: '0.72rem',
-                        color: '#e2e8f0',
-                        pointerEvents: 'none',
+                        borderRadius: '5px',
+                        cursor: 'pointer',
+                        fontSize: '0.74rem',
+                        fontWeight: 500,
                       }}
+                      title="Toggle Fullscreen"
                     >
-                      <span
-                        style={{
-                          width: '7px',
-                          height: '7px',
-                          borderRadius: '50%',
-                          backgroundColor: '#10b981',
-                          boxShadow: '0 0 8px #10b981',
-                        }}
-                      />
-                      <span style={{ fontWeight: 700, color: '#10b981' }}>REC • LIVE</span>
-                      <span>|</span>
-                      <span>{camName}</span>
-                    </div>
-
-                    {/* Top-Right Fullscreen Control */}
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: '12px',
-                        right: '14px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                      }}
-                    >
-                      <button
-                        onClick={toggleFullscreen}
-                        style={{
-                          background: 'rgba(3, 3, 5, 0.85)',
-                          backdropFilter: 'blur(6px)',
-                          border: '1px solid rgba(255, 255, 255, 0.15)',
-                          color: '#fff',
-                          padding: '5px 8px',
-                          borderRadius: '4px',
-                          cursor: 'pointer',
-                          fontSize: '0.7rem',
-                          fontWeight: 600,
-                        }}
-                        title="Toggle Fullscreen"
-                      >
-                        {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-                      </button>
-                    </div>
-
-                    {/* Bottom HUD Overlay */}
-                    <div
-                      className="font-mono"
-                      style={{
-                        position: 'absolute',
-                        bottom: '12px',
-                        left: '14px',
-                        right: '14px',
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        background: 'rgba(3, 3, 5, 0.85)',
-                        backdropFilter: 'blur(6px)',
-                        padding: '6px 12px',
-                        borderRadius: '4px',
-                        border: '1px solid rgba(255, 255, 255, 0.1)',
-                        fontSize: '0.72rem',
-                        color: '#94a3b8',
-                        pointerEvents: 'none',
-                      }}
-                    >
-                      <div style={{ display: 'flex', gap: '14px' }}>
-                        <span>
-                          FPS: <strong style={{ color: '#00E5FF' }}>{telemetry.fps.toFixed(1)}</strong>
-                        </span>
-                        <span>
-                          INFERENCE:{' '}
-                          <strong style={{ color: '#10B981' }}>{telemetry.avgInferenceMs.toFixed(1)} ms</strong>
-                        </span>
-                        <span>
-                          IN VIEW:{' '}
-                          <strong style={{ color: '#F59E0B' }}>{telemetry.activeTracksCount}</strong>
-                        </span>
-                      </div>
-                      <div>
-                        <span>TOTAL UNIQUE IDs: </span>
-                        <strong style={{ color: '#A855F7' }}>{telemetry.totalUniqueTracked}</strong>
-                      </div>
-                    </div>
+                      {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                    </button>
                   </>
                 ) : (
                   /* Offline Standby Screen */
@@ -1424,307 +1479,399 @@ export default function CCTVWorkspace() {
                       justifyContent: 'center',
                       padding: '40px',
                       textAlign: 'center',
-                      gap: '14px',
+                      gap: '12px',
                     }}
                   >
                     <div>
-                      <h3 style={{ fontSize: '1.05rem', fontWeight: 700, color: '#f1f5f9' }}>
-                        CCTV Stream Inactive
+                      <h3 style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                        Stream in Standby
                       </h3>
                       <p
                         style={{
-                          color: '#94a3b8',
-                          fontSize: '0.82rem',
-                          maxWidth: '420px',
+                          color: 'var(--text-secondary)',
+                          fontSize: '0.84rem',
+                          maxWidth: '400px',
                           marginTop: '4px',
-                          lineHeight: '1.4',
+                          lineHeight: 1.5,
                         }}
                       >
-                        Configure the camera stream URL on the right panel and click{' '}
-                        <strong style={{ color: '#10b981' }}>"Start CCTV Tracking"</strong> to initiate YOLOv8 detection and DeepSORT tracking.
+                        Verify the stream URL on the right and start tracking to run YOLOv8 detection and DeepSORT ID association.
                       </p>
                     </div>
                     <button
+                      type="button"
                       onClick={handleStartStream}
-                      className="btn btn-emerald btn-sm"
-                      style={{ marginTop: '8px' }}
+                      disabled={streamLoading}
+                      className="btn btn-cyan btn-sm"
+                      style={{ marginTop: '4px' }}
                     >
-                      <span>Start Feed ({camName})</span>
+                      {streamLoading ? 'Starting...' : 'Start Tracking'}
                     </button>
                   </div>
                 )}
               </div>
 
-              {/* 4 Quick Telemetry Cards */}
+              {/* Single Docked Telemetry Strip (replaces duplicate HUD + 4-card KPI row) */}
               <div
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(4, 1fr)',
-                  gap: '12px',
+                  backgroundColor: '#000000',
+                  border: '1px solid #1F1F23',
+                  borderRadius: '8px',
+                  padding: '10px 16px',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '16px',
+                  fontSize: '0.78rem',
                 }}
               >
-                <div className="glass-card glass-panel" style={{ padding: '12px 14px' }}>
-                  <div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>
-                    <span>STREAM FPS</span>
-                  </div>
-                  <div className="font-mono" style={{ fontSize: '1.4rem', fontWeight: 800, color: '#00E5FF', marginTop: '4px' }}>
-                    {telemetry.fps > 0 ? telemetry.fps.toFixed(1) : '--'}
-                  </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '20px', flexWrap: 'wrap' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    Stream FPS:{' '}
+                    <span className="font-mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                      {isStreaming && telemetry.fps > 0 ? telemetry.fps.toFixed(1) : '--'}
+                    </span>
+                  </span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    Inference:{' '}
+                    <span className="font-mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                      {isStreaming && telemetry.avgInferenceMs > 0 ? `${telemetry.avgInferenceMs.toFixed(0)} ms` : '--'}
+                    </span>
+                  </span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    In View:{' '}
+                    <span className="font-mono" style={{ color: 'var(--accent-cyan)', fontWeight: 600 }}>
+                      {telemetry.activeTracksCount}
+                    </span>
+                  </span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    Unique IDs:{' '}
+                    <span className="font-mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                      {telemetry.totalUniqueTracked}
+                    </span>
+                  </span>
                 </div>
-
-                <div className="glass-card glass-panel" style={{ padding: '12px 14px' }}>
-                  <div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>
-                    <span>INFERENCE</span>
-                  </div>
-                  <div className="font-mono" style={{ fontSize: '1.4rem', fontWeight: 800, color: '#10B981', marginTop: '4px' }}>
-                    {telemetry.avgInferenceMs > 0 ? `${telemetry.avgInferenceMs.toFixed(0)} ms` : '--'}
-                  </div>
-                </div>
-
-                <div className="glass-card glass-panel" style={{ padding: '12px 14px' }}>
-                  <div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>
-                    <span>IN VIEW</span>
-                  </div>
-                  <div className="font-mono" style={{ fontSize: '1.4rem', fontWeight: 800, color: '#F59E0B', marginTop: '4px' }}>
-                    {telemetry.activeTracksCount}
-                  </div>
-                </div>
-
-                <div className="glass-card glass-panel" style={{ padding: '12px 14px' }}>
-                  <div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>
-                    <span>TOTAL UNIQUE IDs</span>
-                  </div>
-                  <div className="font-mono" style={{ fontSize: '1.4rem', fontWeight: 800, color: '#A855F7', marginTop: '4px' }}>
-                    {telemetry.totalUniqueTracked}
-                  </div>
-                </div>
+                {telemetry.resolution && (
+                  <span className="font-mono" style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>
+                    {telemetry.resolution}
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* RIGHT COLUMN: Configuration & Diagnostics */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {/* RIGHT COLUMN: Stream Configuration + Live Objects Summary */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               {/* Camera Configuration Card */}
-              <div className="glass-card" style={{ padding: '18px' }}>
+              <div
+                style={{
+                  backgroundColor: '#000000',
+                  border: '1px solid #1F1F23',
+                  borderRadius: '8px',
+                  padding: '16px 18px',
+                }}
+              >
                 <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    borderBottom: '1px solid #1c2030',
-                    paddingBottom: '12px',
+                    borderBottom: '1px solid #1F1F23',
+                    paddingBottom: '10px',
                     marginBottom: '14px',
                   }}
                 >
-                  <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#f1f5f9' }}>
-                    <span>Stream Configuration</span>
-                  </div>
-                  <span className="badge font-mono" style={{ fontSize: '0.7rem', backgroundColor: '#141722', color: '#94a3b8' }}>
-                    {activeCamId}
+                  <span style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--text-primary)' }}>
+                    Stream Source
+                  </span>
+                  <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    {isStreaming ? 'Locked while live' : 'Editable'}
                   </span>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {/* Camera Name */}
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.76rem', color: '#94a3b8', marginBottom: '5px' }}>
-                      Camera Name
-                    </label>
-                    <input
-                      type="text"
-                      value={camName}
-                      onChange={(e) => setCamName(e.target.value)}
-                      disabled={isStreaming}
-                      placeholder="e.g. Main Entrance Gate"
-                      style={{
-                        width: '100%',
-                        backgroundColor: '#0a0b10',
-                        border: '1px solid #262b40',
-                        color: '#f1f5f9',
-                        borderRadius: '6px',
-                        padding: '8px 12px',
-                        fontSize: '0.82rem',
-                        outline: 'none',
-                      }}
-                    />
+                {isStreaming ? (
+                  /* Clean Read-Only Metadata While Streaming */
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.82rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                      <span style={{ color: 'var(--text-muted)' }}>Camera</span>
+                      <span style={{ color: 'var(--text-primary)', fontWeight: 500, textAlign: 'right' }}>
+                        {camName}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                      <span style={{ color: 'var(--text-muted)' }}>Source</span>
+                      <span
+                        className="font-mono"
+                        style={{
+                          color: 'var(--text-secondary)',
+                          fontSize: '0.76rem',
+                          textAlign: 'right',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: '210px',
+                        }}
+                        title={streamUrl}
+                      >
+                        {streamUrl}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                      <span style={{ color: 'var(--text-muted)' }}>Confidence</span>
+                      <span className="font-mono" style={{ color: 'var(--accent-cyan)', fontWeight: 600 }}>
+                        {(confidence * 100).toFixed(0)}%
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+                      <span style={{ color: 'var(--text-muted)' }}>Execution</span>
+                      <span className="font-mono" style={{ color: 'var(--text-secondary)', fontSize: '0.76rem' }}>
+                        {systemHealth?.cuda_available ? `CUDA (${systemHealth.device_name || 'GPU'})` : 'CPU'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', paddingTop: '4px', borderTop: '1px solid #1F1F23' }}>
+                      Stop tracking to modify stream URL or confidence threshold.
+                    </div>
                   </div>
+                ) : (
+                  /* Editable Form While Offline */
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                        Camera Name
+                      </label>
+                      <input
+                        type="text"
+                        value={camName}
+                        onChange={(e) => setCamName(e.target.value)}
+                        placeholder="e.g. Main Entrance Gate"
+                        style={{
+                          width: '100%',
+                          backgroundColor: '#000000',
+                          border: '1px solid #1F1F23',
+                          color: 'var(--text-primary)',
+                          borderRadius: '6px',
+                          padding: '8px 10px',
+                          fontSize: '0.82rem',
+                          outline: 'none',
+                        }}
+                      />
+                    </div>
 
-                  {/* Stream URL */}
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.76rem', color: '#94a3b8', marginBottom: '5px' }}>
-                      Stream Ingestion URL
-                    </label>
-                    <input
-                      type="text"
-                      value={streamUrl}
-                      onChange={(e) => setStreamUrl(e.target.value)}
-                      disabled={isStreaming}
-                      placeholder="rtsp://user:pass@ip:554/stream or sample"
-                      className="font-mono"
-                      style={{
-                        width: '100%',
-                        backgroundColor: '#0a0b10',
-                        border: '1px solid #262b40',
-                        color: '#f1f5f9',
-                        borderRadius: '6px',
-                        padding: '8px 12px',
-                        fontSize: '0.8rem',
-                        outline: 'none',
-                      }}
-                    />
-                    <span style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '4px', display: 'block' }}>
-                      Supports RTSP over TCP, Phone IP Webcam (e.g. <code>http://192.168.1.37:8080/video</code>), or <code>sample</code>.
-                    </span>
-                  </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                        Stream URL
+                      </label>
+                      <input
+                        type="text"
+                        value={streamUrl}
+                        onChange={(e) => setStreamUrl(e.target.value)}
+                        placeholder="rtsp://user:pass@ip:554/stream or sample"
+                        className="font-mono"
+                        style={{
+                          width: '100%',
+                          backgroundColor: '#000000',
+                          border: '1px solid #1F1F23',
+                          color: 'var(--text-primary)',
+                          borderRadius: '6px',
+                          padding: '8px 10px',
+                          fontSize: '0.78rem',
+                          outline: 'none',
+                        }}
+                      />
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
+                        RTSP over TCP, IP webcam URL, or <code>sample</code>.
+                      </span>
+                    </div>
 
-                  {/* Quick Presets */}
-                  {!isStreaming && (
+                    {/* Quick Presets */}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                       <button
+                        type="button"
                         onClick={() => {
                           setStreamUrl('sample');
                           setCamName('CCTV Simulation (Subclip)');
                         }}
-                        className="btn btn-secondary btn-sm font-mono"
-                        style={{ fontSize: '0.72rem', padding: '4px 8px' }}
+                        className="btn btn-secondary btn-sm"
+                        style={{ fontSize: '0.74rem', padding: '4px 10px' }}
                       >
-                        Use Sample CCTV Video
+                        Sample Video
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           setStreamUrl('http://192.168.1.37:8080/video');
                           setCamName('Phone IP Camera');
                         }}
-                        className="btn btn-secondary btn-sm font-mono"
-                        style={{ fontSize: '0.72rem', padding: '4px 8px' }}
+                        className="btn btn-secondary btn-sm"
+                        style={{ fontSize: '0.74rem', padding: '4px 10px' }}
                       >
-                        Phone IP Cam (/video)
+                        Phone IP Cam
                       </button>
                     </div>
-                  )}
 
-                  {/* Confidence Threshold */}
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', marginBottom: '5px' }}>
-                      <span style={{ color: '#94a3b8' }}>Confidence Threshold</span>
-                      <span className="font-mono" style={{ color: '#00e5ff' }}>
-                        {(confidence * 100).toFixed(0)}%
-                      </span>
+                    {/* Confidence Threshold */}
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', marginBottom: '5px' }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>Confidence Threshold</span>
+                        <span className="font-mono" style={{ color: 'var(--accent-cyan)', fontWeight: 600 }}>
+                          {(confidence * 100).toFixed(0)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.25"
+                        max="0.85"
+                        step="0.05"
+                        value={confidence}
+                        onChange={(e) => setConfidence(parseFloat(e.target.value))}
+                        className="studio-slider"
+                        style={{ width: '100%' }}
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min="0.25"
-                      max="0.85"
-                      step="0.05"
-                      value={confidence}
-                      onChange={(e) => setConfidence(parseFloat(e.target.value))}
-                      disabled={isStreaming}
-                      style={{ width: '100%', accentColor: '#00e5ff', cursor: 'pointer' }}
-                    />
+
+                    {/* Test Connection Probe */}
+                    <button
+                      type="button"
+                      onClick={handleTestConnection}
+                      disabled={isTesting}
+                      className="btn btn-secondary btn-sm"
+                      style={{ width: '100%', padding: '8px 12px', fontSize: '0.8rem' }}
+                    >
+                      {isTesting ? 'Probing Stream...' : 'Test Connection'}
+                    </button>
+
+                    {testResult && (
+                      <div
+                        className="font-mono"
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: '6px',
+                          backgroundColor: 'var(--accent-emerald-bg)',
+                          border: '1px solid rgba(16, 185, 129, 0.3)',
+                          fontSize: '0.74rem',
+                          color: 'var(--accent-emerald)',
+                        }}
+                      >
+                        Reachable · {testResult.width}x{testResult.height} @ {testResult.fps?.toFixed(1) || 25.0} FPS
+                      </div>
+                    )}
+
+                    {testError && (
+                      <div
+                        className="font-mono"
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: '6px',
+                          backgroundColor: 'var(--accent-rose-bg)',
+                          border: '1px solid rgba(244, 63, 94, 0.3)',
+                          fontSize: '0.74rem',
+                          color: 'var(--accent-rose)',
+                        }}
+                      >
+                        {testError}
+                      </div>
+                    )}
                   </div>
-
-                  {/* Test Connection Probe */}
-                  {!isStreaming && (
-                    <div style={{ paddingTop: '6px' }}>
-                      <button
-                        onClick={handleTestConnection}
-                        disabled={isTesting}
-                        className="btn btn-secondary font-mono"
-                        style={{ width: '100%', fontSize: '0.8rem', padding: '8px 12px' }}
-                      >
-                        <span>{isTesting ? 'Probing Camera Feed (3s timeout)...' : 'Test Stream Connection'}</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Test Connection Result Card */}
-                  {testResult && (
-                    <div
-                      className="font-mono"
-                      style={{
-                        padding: '10px 12px',
-                        borderRadius: '6px',
-                        backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                        border: '1px solid rgba(16, 185, 129, 0.3)',
-                        fontSize: '0.75rem',
-                        color: '#10b981',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '4px',
-                      }}
-                    >
-                      <div style={{ fontWeight: 700 }}>
-                        <span>STREAM REACHABLE</span>
-                      </div>
-                      <div style={{ color: '#94a3b8', fontSize: '0.72rem' }}>
-                        Resolution: <strong style={{ color: '#fff' }}>{testResult.width}x{testResult.height}</strong> | Native FPS:{' '}
-                        <strong style={{ color: '#fff' }}>{testResult.fps?.toFixed(1) || 25.0}</strong>
-                      </div>
-                    </div>
-                  )}
-
-                  {testError && (
-                    <div
-                      className="font-mono"
-                      style={{
-                        padding: '10px 12px',
-                        borderRadius: '6px',
-                        backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                        border: '1px solid rgba(239, 68, 68, 0.3)',
-                        fontSize: '0.75rem',
-                        color: '#ef4444',
-                      }}
-                    >
-                      <span>{testError}</span>
-                    </div>
-                  )}
-                </div>
+                )}
               </div>
 
-              {/* Engine Architecture & Diagnostics Card */}
-              <div className="glass-card" style={{ padding: '16px 18px' }}>
-                <div style={{ fontWeight: 700, fontSize: '0.85rem', color: '#f1f5f9', marginBottom: '10px' }}>
-                  <span>Surveillance Engine Architecture</span>
+              {/* Live In-View Objects Card (replaces static Surveillance Engine Architecture filler) */}
+              <div
+                style={{
+                  backgroundColor: '#000000',
+                  border: '1px solid #1F1F23',
+                  borderRadius: '8px',
+                  padding: '16px 18px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    borderBottom: '1px solid #1F1F23',
+                    paddingBottom: '10px',
+                    marginBottom: '10px',
+                  }}
+                >
+                  <span style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--text-primary)' }}>
+                    Active in View
+                  </span>
+                  <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    {trackRegistry.filter((t) => t.status === 'ACTIVE').length} active
+                  </span>
                 </div>
-                <div className="font-mono" style={{ fontSize: '0.73rem', display: 'flex', flexDirection: 'column', gap: '6px', color: '#94a3b8' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Detector:</span>
-                    <span style={{ color: '#f1f5f9' }}>YOLOv8 Medium (640p)</span>
+
+                {trackRegistry.filter((t) => t.status === 'ACTIVE').length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '220px', overflowY: 'auto' }}>
+                    {trackRegistry
+                      .filter((t) => t.status === 'ACTIVE')
+                      .slice(0, 8)
+                      .map((item) => {
+                        const color = getTrackColor(item.track_id);
+                        const isSelected = selectedTrackId === item.track_id;
+                        return (
+                          <button
+                            key={item.track_id}
+                            type="button"
+                            onClick={() => setSelectedTrackId(item.track_id)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              padding: '7px 10px',
+                              borderRadius: '6px',
+                              border: isSelected ? '1px solid var(--border-cyan)' : '1px solid #1F1F23',
+                              backgroundColor: isSelected ? 'var(--accent-cyan-bg)' : '#000000',
+                              cursor: 'pointer',
+                              width: '100%',
+                              textAlign: 'left',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span
+                                style={{
+                                  width: '8px',
+                                  height: '8px',
+                                  borderRadius: '50%',
+                                  backgroundColor: color,
+                                  flexShrink: 0,
+                                }}
+                              />
+                              <span className="font-mono" style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                                #{item.track_id}
+                              </span>
+                              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', textTransform: 'capitalize' }}>
+                                {(item.class_name || 'object').toLowerCase()}
+                              </span>
+                            </div>
+                            <span className="font-mono" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                              {(item.confidence * 100).toFixed(0)}%
+                            </span>
+                          </button>
+                        );
+                      })}
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Tracker:</span>
-                    <span style={{ color: '#f1f5f9' }}>DeepSORT (Kalman + Re-ID)</span>
+                ) : (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '10px 0' }}>
+                    {isStreaming ? 'No active objects in the current frame.' : 'Start tracking to inspect live object IDs.'}
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Occlusion Tolerance:</span>
-                    <span style={{ color: '#10b981' }}>max_age=90 frames (~3.6s)</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Latest-Frame Buffer:</span>
-                    <span style={{ color: '#00e5ff' }}>Bounded (Capacity: 1)</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Transport Protocol:</span>
-                    <span style={{ color: '#f1f5f9' }}>RTSP over TCP (FFmpeg)</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Browser Playback:</span>
-                    <span style={{ color: '#f59e0b' }}>HTTP Multipart MJPEG</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>Hardware:</span>
-                    <span style={{ color: systemHealth?.cuda_available ? '#10b981' : '#f59e0b' }}>
-                      {systemHealth?.cuda_available ? `CUDA: ${systemHealth.device_name || 'GPU'}` : 'CPU Execution'}
-                    </span>
-                  </div>
-                </div>
+                )}
               </div>
             </div>
           </div>
 
           {/* =========================================================================
-              BOTTOM SECTION: Tracked Objects Registry Table (Matching Image 3)
+              BOTTOM SECTION: Tracked Objects Registry Table
               ========================================================================= */}
-          <div className="glass-card" style={{ padding: '20px' }}>
+          <div
+            style={{
+              backgroundColor: '#000000',
+              border: '1px solid #1F1F23',
+              borderRadius: '8px',
+              overflow: 'hidden',
+            }}
+          >
             <div
               style={{
                 display: 'flex',
@@ -1732,79 +1879,75 @@ export default function CCTVWorkspace() {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '12px',
-                marginBottom: '16px',
-                borderBottom: '1px solid #1c2030',
-                paddingBottom: '12px',
+                padding: '14px 18px',
+                borderBottom: '1px solid #1F1F23',
               }}
             >
-              <div>
-                <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#f1f5f9' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <h2 style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-primary)' }}>
                   Tracked Objects Registry
-                </h3>
-                <p style={{ color: '#64748b', fontSize: '0.75rem', marginTop: '1px' }}>
-                  Persistent identities assigned by DeepSORT Kalman filter and Re-ID embedding association.
-                </p>
+                </h2>
+                <span className="font-mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  {filteredRegistry.length} {filteredRegistry.length === 1 ? 'object' : 'objects'}
+                </span>
               </div>
 
-              {/* Table Filters Suite */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
-                {/* Search Input */}
-                <div style={{ position: 'relative' }}>
-                  <input
-                    type="text"
-                    placeholder="Search ID or class..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="font-mono"
-                    style={{
-                      backgroundColor: '#0a0b10',
-                      border: '1px solid #262b40',
-                      color: '#f1f5f9',
-                      borderRadius: '6px',
-                      padding: '6px 10px',
-                      fontSize: '0.78rem',
-                      outline: 'none',
-                      width: '180px',
-                    }}
-                  />
-                </div>
+              {/* Table Filters */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                <input
+                  type="text"
+                  placeholder="Search ID or class..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  style={{
+                    backgroundColor: '#000000',
+                    border: '1px solid #1F1F23',
+                    color: 'var(--text-primary)',
+                    borderRadius: '6px',
+                    padding: '6px 10px',
+                    fontSize: '0.78rem',
+                    outline: 'none',
+                    width: '180px',
+                  }}
+                />
 
-                {/* Status Filter */}
                 <div style={{ display: 'flex', gap: '4px' }}>
-                  {['ALL', 'ACTIVE', 'LOST'].map((st) => (
-                    <button
-                      key={st}
-                      onClick={() => setFilterStatus(st)}
-                      className="font-mono"
-                      style={{
-                        padding: '4px 10px',
-                        borderRadius: '4px',
-                        fontSize: '0.72rem',
-                        border: filterStatus === st ? '1px solid #00e5ff' : '1px solid #1c2030',
-                        background: filterStatus === st ? 'rgba(0, 229, 255, 0.15)' : '#141722',
-                        color: filterStatus === st ? '#00e5ff' : '#94a3b8',
-                        cursor: 'pointer',
-                        fontWeight: filterStatus === st ? 700 : 400,
-                      }}
-                    >
-                      {st}
-                    </button>
-                  ))}
+                  {['ALL', 'ACTIVE', 'LOST'].map((st) => {
+                    const active = filterStatus === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setFilterStatus(st)}
+                        className="font-mono"
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '5px',
+                          fontSize: '0.72rem',
+                          border: active ? '1px solid var(--border-cyan)' : '1px solid #1F1F23',
+                          backgroundColor: active ? 'var(--accent-cyan-bg)' : '#000000',
+                          color: active ? 'var(--accent-cyan)' : 'var(--text-secondary)',
+                          cursor: 'pointer',
+                          fontWeight: active ? 600 : 400,
+                        }}
+                      >
+                        {st}
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {/* Class Filter Dropdown */}
                 {availableClasses.length > 0 && (
                   <select
                     value={filterClass}
                     onChange={(e) => setFilterClass(e.target.value)}
-                    className="font-mono"
                     style={{
-                      backgroundColor: '#0a0b10',
-                      border: '1px solid #262b40',
-                      color: '#f1f5f9',
-                      fontSize: '0.75rem',
+                      backgroundColor: '#000000',
+                      border: '1px solid #1F1F23',
+                      color: 'var(--text-primary)',
+                      fontSize: '0.76rem',
                       borderRadius: '6px',
-                      padding: '5px 10px',
+                      padding: '6px 10px',
                       outline: 'none',
                       cursor: 'pointer',
                     }}
@@ -1822,15 +1965,14 @@ export default function CCTVWorkspace() {
 
             {/* Registry Data Table */}
             <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.8rem' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.86rem' }}>
                 <thead>
-                  <tr style={{ borderBottom: '1px solid #1c2030', color: '#64748b' }} className="font-mono">
-                    <th style={{ padding: '10px 14px', fontSize: '0.72rem' }}>TRACK ID</th>
-                    <th style={{ padding: '10px 14px', fontSize: '0.72rem' }}>DETECTED CLASS</th>
-                    <th style={{ padding: '10px 14px', fontSize: '0.72rem' }}>CONFIDENCE</th>
-                    <th style={{ padding: '10px 14px', fontSize: '0.72rem' }}>FIRST SEEN</th>
-                    <th style={{ padding: '10px 14px', fontSize: '0.72rem' }}>TOTAL HITS</th>
-                    <th style={{ padding: '10px 14px', fontSize: '0.72rem' }}>STATUS</th>
+                  <tr style={{ borderBottom: '1px solid #1F1F23', backgroundColor: '#000000' }}>
+                    <th style={{ padding: '10px 18px', color: 'var(--text-secondary)', fontSize: '0.78rem', fontWeight: 500 }}>Track ID</th>
+                    <th style={{ padding: '10px 14px', color: 'var(--text-secondary)', fontSize: '0.78rem', fontWeight: 500 }}>Class</th>
+                    <th style={{ padding: '10px 14px', color: 'var(--text-secondary)', fontSize: '0.78rem', fontWeight: 500 }}>Confidence</th>
+                    <th style={{ padding: '10px 14px', color: 'var(--text-secondary)', fontSize: '0.78rem', fontWeight: 500 }}>Hits</th>
+                    <th style={{ padding: '10px 18px', color: 'var(--text-secondary)', fontSize: '0.78rem', fontWeight: 500, textAlign: 'right' }}>Status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1839,37 +1981,38 @@ export default function CCTVWorkspace() {
                       const color = getTrackColor(item.track_id);
                       const isActive = item.status === 'ACTIVE';
                       const isHighlighted = selectedTrackId === item.track_id;
+                      const hitsCount = item.hits || 1;
 
                       return (
                         <tr
                           key={item.track_id}
                           style={{
-                            borderBottom: '1px solid #141722',
-                            backgroundColor: isHighlighted ? 'rgba(0, 229, 255, 0.08)' : 'transparent',
-                            transition: 'background 0.15s ease',
+                            borderBottom: '1px solid #1F1F23',
+                            backgroundColor: isHighlighted ? 'rgba(0, 221, 245, 0.06)' : '#000000',
+                            transition: 'background-color 0.15s ease',
                             cursor: 'pointer',
                           }}
                           onClick={() => setSelectedTrackId(item.track_id)}
                           onMouseEnter={(e) => {
-                            if (!isHighlighted) e.currentTarget.style.backgroundColor = '#141722';
+                            if (!isHighlighted) e.currentTarget.style.backgroundColor = '#0A0A0C';
                           }}
                           onMouseLeave={(e) => {
-                            if (!isHighlighted) e.currentTarget.style.backgroundColor = 'transparent';
+                            if (!isHighlighted) e.currentTarget.style.backgroundColor = '#000000';
                           }}
                         >
-                          <td style={{ padding: '10px 14px' }}>
+                          <td style={{ padding: '11px 18px' }}>
                             <span
                               className="font-mono"
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '6px',
-                                padding: '3px 8px',
+                                padding: '2px 8px',
                                 borderRadius: '4px',
                                 backgroundColor: `${color}18`,
                                 color: color,
                                 border: `1px solid ${color}40`,
-                                fontWeight: 700,
+                                fontWeight: 600,
                                 fontSize: '0.78rem',
                               }}
                             >
@@ -1877,52 +2020,31 @@ export default function CCTVWorkspace() {
                             </span>
                           </td>
 
-                          <td style={{ padding: '10px 14px', fontWeight: 600, color: '#f1f5f9' }}>
-                            {item.class_name ? item.class_name.toUpperCase() : 'UNKNOWN'}
+                          <td style={{ padding: '11px 14px', fontWeight: 500, color: 'var(--text-primary)', textTransform: 'capitalize' }}>
+                            {(item.class_name || 'unknown').toLowerCase()}
                           </td>
 
-                          <td style={{ padding: '10px 14px' }} className="font-mono">
-                            <span style={{ color: '#00e5ff', fontWeight: 600 }}>
-                              {(item.confidence * 100).toFixed(0)}%
-                            </span>
+                          <td className="font-mono" style={{ padding: '11px 14px', color: 'var(--text-primary)', fontSize: '0.82rem' }}>
+                            {(item.confidence * 100).toFixed(0)}%
                           </td>
 
-                          <td style={{ padding: '10px 14px', color: '#94a3b8' }} className="font-mono">
-                            {item.first_seen || '--'}
+                          <td className="font-mono" style={{ padding: '11px 14px', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
+                            {hitsCount} {hitsCount === 1 ? 'frame' : 'frames'}
                           </td>
 
-                          <td style={{ padding: '10px 14px' }} className="font-mono">
-                            <span style={{ color: '#38bdf8' }}>{item.hits || 1} frames</span>
-                          </td>
-
-                          <td style={{ padding: '10px 14px' }}>
+                          <td style={{ padding: '11px 18px', textAlign: 'right' }}>
                             {isActive ? (
-                              <span
-                                className="badge badge-emerald font-mono"
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.68rem' }}
-                              >
-                                <span
-                                  style={{
-                                    width: '5px',
-                                    height: '5px',
-                                    borderRadius: '50%',
-                                    backgroundColor: '#10b981',
-                                    boxShadow: '0 0 6px #10b981',
-                                  }}
-                                />
-                                ACTIVE IN VIEW
-                              </span>
+                              <span className="badge badge-emerald">● Active</span>
                             ) : (
                               <span
-                                className="badge font-mono"
+                                className="badge"
                                 style={{
-                                  backgroundColor: '#1a1e2c',
-                                  color: '#64748b',
-                                  border: '1px solid #262b40',
-                                  fontSize: '0.68rem',
+                                  backgroundColor: '#0A0A0C',
+                                  color: 'var(--text-muted)',
+                                  border: '1px solid #1F1F23',
                                 }}
                               >
-                                LOST / OCCLUDED
+                                Lost
                               </span>
                             )}
                           </td>
@@ -1931,12 +2053,10 @@ export default function CCTVWorkspace() {
                     })
                   ) : (
                     <tr>
-                      <td colSpan="6" style={{ textAlign: 'center', padding: '36px 12px', color: '#64748b' }}>
-                        <div className="font-mono" style={{ fontSize: '0.8rem' }}>
-                          {isStreaming
-                            ? 'No objects currently detected matching the filter.'
-                            : 'No tracking data recorded yet. Start a CCTV feed above to track objects.'}
-                        </div>
+                      <td colSpan="5" style={{ textAlign: 'center', padding: '28px 16px', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+                        {isStreaming
+                          ? 'No objects currently detected matching the filter.'
+                          : 'No tracking data recorded yet. Start the camera feed to track objects.'}
                       </td>
                     </tr>
                   )}
@@ -2000,8 +2120,8 @@ export default function CCTVWorkspace() {
                   onChange={(e) => setNewCamInput({ ...newCamInput, name: e.target.value })}
                   style={{
                     width: '100%',
-                    backgroundColor: '#08090d',
-                    border: '1px solid #262b40',
+                    backgroundColor: '#000000',
+                    border: '1px solid #1F1F23',
                     color: '#fff',
                     padding: '8px 12px',
                     borderRadius: '6px',
@@ -2023,8 +2143,8 @@ export default function CCTVWorkspace() {
                   className="font-mono"
                   style={{
                     width: '100%',
-                    backgroundColor: '#08090d',
-                    border: '1px solid #262b40',
+                    backgroundColor: '#000000',
+                    border: '1px solid #1F1F23',
                     color: '#fff',
                     padding: '8px 12px',
                     borderRadius: '6px',

@@ -875,7 +875,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
       overflow: 'hidden'
     }}>
       {/* LEFT PANEL: Overlays, Filters & Track States */}
-      <div className="glass-card" style={{
+      <div className="glass-card glass-card-static" style={{
         padding: '16px',
         display: 'flex',
         flexDirection: 'column',
@@ -1235,7 +1235,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
       {/* CENTER PANEL: Video Canvas & Interactive Scrubber Bar */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', height: '100%' }}>
         {/* Telemetry Bar */}
-        <div className="glass-card" style={{ padding: '8px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+        <div className="glass-card glass-card-static" style={{ padding: '8px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
           <div className="font-mono" style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {videoMeta?.filename || job?.video_id || (!jobId ? 'No tracking job selected' : 'Loading source...')}
           </div>
@@ -1645,7 +1645,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
         </div>
 
         {/* Video Scrubber & Playback Controls Bar */}
-        <div className="glass-card" style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        <div className="glass-card glass-card-static" style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {/* Progress Timeline Slider */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>00:00.00</span>
@@ -1701,7 +1701,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
       </div>
 
       {/* RIGHT PANEL: Job Summary, Artifact Export & Active Target Inspector */}
-      <div className="glass-card" style={{
+      <div className="glass-card glass-card-static" style={{
         padding: '16px',
         display: 'flex',
         flexDirection: 'column',

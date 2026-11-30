@@ -315,7 +315,7 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
       </div>
 
       {/* Main History Table Card */}
-      <div className="glass-card" style={{ padding: '18px 20px' }}>
+      <div className="glass-card glass-card-static" style={{ padding: '18px 20px' }}>
         {/* Toolbar: Status Pills, Search, Sort & Refresh */}
         <div
           style={{
@@ -385,7 +385,7 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
                 padding: '7px 10px',
                 borderRadius: '6px',
                 border: '1px solid var(--border-subtle)',
-                backgroundColor: '#09090b',
+                backgroundColor: '#000000',
                 color: 'var(--text-secondary)',
                 fontSize: '0.78rem',
                 outline: 'none',

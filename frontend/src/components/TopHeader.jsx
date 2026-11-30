@@ -75,9 +75,7 @@ export default function TopHeader({ activePage = 'dashboard', setActivePage }) {
   return (
     <header style={{
       height: '44px',
-      backgroundColor: 'var(--bg-header)',
-      backdropFilter: 'blur(20px)',
-      WebkitBackdropFilter: 'blur(20px)',
+      backgroundColor: 'rgba(0, 0, 0, 0.25)',
       borderBottom: '1px solid var(--border-subtle)',
       display: 'flex',
       alignItems: 'center',

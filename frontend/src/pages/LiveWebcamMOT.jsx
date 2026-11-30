@@ -194,6 +194,8 @@ export default function LiveStreamWorkspace() {
         setConnectionStatus('disconnected');
         if (event.code === 1013) {
           setErrorMessage('Maximum concurrent live streaming sessions reached on server.');
+        } else if (event.code === 1008) {
+          setErrorMessage(event.reason || 'Authentication required or stream limit exceeded.');
         }
         stopStream();
       };
@@ -592,7 +594,7 @@ export default function LiveStreamWorkspace() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
       {/* Top Vision Studio Header */}
       <div
-        className="glass-card"
+        className="glass-card glass-card-static"
         style={{
           padding: '12px 18px',
           display: 'flex',
@@ -751,7 +753,7 @@ export default function LiveStreamWorkspace() {
           {/* Viewport Frame */}
           <div
             ref={containerRef}
-            className="glass-card"
+            className="glass-card glass-card-static"
             style={{
               position: 'relative',
               backgroundColor: '#000000',
@@ -892,7 +894,7 @@ export default function LiveStreamWorkspace() {
 
           {/* Tactical Viewport Controls Bar */}
           <div
-            className="glass-card"
+            className="glass-card glass-card-static"
             style={{
               padding: '10px 14px',
               display: 'flex',
@@ -982,7 +984,7 @@ export default function LiveStreamWorkspace() {
           </div>
 
           {/* Live Tracked Objects Inspector Table */}
-          <div className="glass-card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div className="glass-card glass-card-static" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span className="font-mono" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '0.06em' }}>
@@ -1105,7 +1107,7 @@ export default function LiveStreamWorkspace() {
         {/* RIGHT: Live Telemetry & System Diagnostics */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           {/* Live Performance Panel */}
-          <div className="glass-card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="glass-card glass-card-static" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span className="font-mono" style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.08em' }}>
@@ -1211,7 +1213,7 @@ export default function LiveStreamWorkspace() {
           </div>
 
           {/* Engine Architecture & Specification Card */}
-          <div className="glass-card" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div className="glass-card glass-card-static" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
               <span className="font-mono" style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.08em' }}>
                 ARCHITECTURE SPECS
