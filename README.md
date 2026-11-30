@@ -1,186 +1,168 @@
 # Multi-Object Tracking System (DeepSORT + YOLOv8)
 
-A production-grade, full-stack Computer Vision web application and distributed processing pipeline for real-time and offline Multi-Object Tracking evaluated on the MOT17 benchmark.
+A full-stack Computer Vision web application and distributed processing pipeline for real-time and offline Multi-Object Tracking (MOT), evaluated against the MOT17 benchmark.
+
+For full hardware sizing, bundle measurements, and cloud deployment instructions, see [docs/TECH_STACK_AND_DEPLOYMENT_GUIDE.md](docs/TECH_STACK_AND_DEPLOYMENT_GUIDE.md).
 
 ---
 
-## 🏗 System Architecture & Design Overview
+## Key Capabilities
 
-The application is architected around **strict layer separation**, ensuring that heavy Computer Vision & Neural Network inference is completely decoupled from web API server threads.
+1. **Offline Video Tracking:** Upload videos directly to Cloudflare R2 / AWS S3 via pre-signed URLs (or local disk), process frames asynchronously in isolated OS worker processes, and inspect annotated `.mp4` videos alongside MOT Challenge `.txt` exports.
+2. **Real-Time Live Webcam Tracking:** Binary-framed WebSocket streaming (`/api/v1/live/ws`) using a size-1 **Latest-Frame-Wins** buffer and client-side `<canvas>` bounding-box rendering.
+3. **Live CCTV / RTSP Tracking:** Multi-camera RTSP/HTTP stream ingestion (`/api/v1/cctv/...`) over OpenCV FFmpeg TCP transport with server-side annotation and HTTP Multipart MJPEG streaming.
+4. **MOT17 Benchmark Evaluation:** Automated CLEAR-MOT evaluation (`MOTA`, `IDF1`, `IDSW`, `Precision`, `Recall`, `Mostly Tracked`, `Mostly Lost`) via `motmetrics`.
+
+---
+
+## System Architecture & Design Overview
+
+The application is architected around **strict layer separation**, ensuring heavy Computer Vision and neural network inference is decoupled from web API server threads:
 
 ```text
-                               ┌─────────────────────────────────────────┐
-                               │             React 18 SPA                │
-                               │  (TanStack Query, Tailwind, Video Player)│
-                               └────────────────────┬────────────────────┘
-                                                    │ HTTP REST / JWT
-                                                    ▼
-                               ┌─────────────────────────────────────────┐
-                               │           FastAPI Async Server          │
-                               │  (Layer 1: Routers ──► Layer 2: Service) │
-                               └────────┬──────────────────────┬─────────┘
-                                        │                      │
-                   Async Queries        │                      │ Enqueue Tracking Jobs
-                   (sub-10ms)           ▼                      ▼ (<15ms)
-                       ┌───────────────────┐        ┌───────────────────┐
-                       │ PostgreSQL Database│        │   Redis Broker    │
-                       │ (SQLAlchemy ORM)  │        │ (Job Queue & Cache)│
-                       └───────────────────┘        └─────────┬─────────┘
-                                                              │
-                                                              │ Pull Jobs
-                                                              ▼
-                                                    ┌───────────────────┐
-                                                    │ RQ Worker Process │
-                                                    │ (Standalone ML)   │
-                                                    └─────────┬─────────┘
-                                                              │
-                                                              ▼
-                                                    ┌───────────────────┐
-                                                    │ ML Module (ml/)   │
-                                                    │ YOLOv8 + DeepSORT │
-                                                    └───────────────────┘
+                       +-------------------------------------------+
+                       |         React 19 SPA (Vite 8.3)           |
+                       |   Custom Liquid Glass CSS • lucide-react  |
+                       +----------+--------------------+-----------+
+                                  |                    |
+                  REST / JWT      |                    | Binary WebSocket (Webcam)
+                  & Pre-signed R2 |                    | / HTTP MJPEG (CCTV)
+                                  v                    v
+                       +-------------------------------------------+
+                       |       FastAPI Async Server (Uvicorn)      |
+                       |  Routers -> Services -> Repositories -> DB|
+                       +----+-------------------+------------------+
+                            |                   |
+           Async Queries    |                   | Enqueue / Dispatch
+                            v                   v
+            +-------------------+    +----------------------+    +---------------------+
+            | PostgreSQL /      |    | Redis + RQ Queue     |    | Cloudflare R2 / S3  |
+            | SQLite Fallback   |    | (or Fair-Share Pool) |    | (Pre-signed Media)  |
+            +-------------------+    +----------+-----------+    +----------+----------+
+                                                |                           ^
+                                                v                           |
+                                     +----------------------+               |
+                                     | Isolated ML Worker   |---------------+
+                                     | tracking_worker.py   |
+                                     | YOLOv8m + ResNet-18  |
+                                     | + DeepSORT           |
+                                     +----------------------+
 ```
 
+### Core ML Pipeline (`ml/`)
+- **Object Detector:** Ultralytics **YOLOv8 Medium (`yolov8m.pt`)** behind a `BaseDetector` Strategy interface (`ml/detectors/base.py`).
+- **Appearance Re-ID:** **ResNet-18** backbone + `nn.Linear(512, 128)` projection head producing **128-D L2-normalized** embeddings from `128 x 64` crops (supports custom fine-tuned weights).
+- **Motion & Association:** **8-state Kalman Filter** `[cx, cy, a, h, vx, vy, va, vh]` + **Matching Cascade** (Cosine appearance distance, `max_cosine_distance = 0.2`) + **Hungarian Algorithm** (`scipy.optimize.linear_sum_assignment`) + **Spatial IoU Fallback** (`max_iou_distance = 0.7`).
+- **Track Lifecycle:** `TENTATIVE` -> `CONFIRMED` (`n_init = 3`) -> `DELETED` (`max_age = 30`, `max_tentative_age = 3`).
+
 ---
 
-## 📁 Repository Directory Structure & Module Responsibilities
+## Repository Directory Structure
 
 ```text
-d:\Projects\Multi-Object Traking System\
-├── backend/                         # Backend Application Service
+Multi-Object Traking System/
+├── backend/                         # FastAPI Backend Service
 │   ├── app/
-│   │   ├── api/                     # Layer 1: HTTP API Routers & Dependency Providers
-│   │   │   ├── auth.py              # User Registration, Login, Profile (/auth)
-│   │   │   ├── video.py             # Video Upload, Metadata, File Streaming (/videos)
+│   │   ├── api/                     # Layer 1: HTTP & WebSocket Routers
+│   │   │   ├── auth.py              # Registration, Login, Google OAuth, Password Reset
+│   │   │   ├── video.py             # Pre-signed R2/S3 Uploads, Metadata, Streaming
+│   │   │   ├── jobs.py              # Tracking Job Creation, Progress, Artifacts
+│   │   │   ├── live.py              # Binary WebSocket Live Webcam Tracking (/live/ws)
+│   │   │   ├── cctv.py              # RTSP Connection Probe, Start/Stop, MJPEG Stream
+│   │   │   ├── benchmark.py         # MOT17 Evaluation Endpoints
+│   │   │   ├── system.py            # System & Storage Monitoring Endpoints
 │   │   │   ├── health.py            # Healthcheck Endpoint (/health)
-│   │   │   └── deps.py              # Dependency Injection (DB session, Auth Bearer)
+│   │   │   └── deps.py              # Dependency Injection (DB Session, Auth Bearer)
 │   │   ├── services/                # Layer 2: Business Logic & Orchestration
-│   │   │   ├── auth_service.py      # Registration & Login Credential Validation
-│   │   │   └── video_service.py     # File Validation, Disk Write, Non-blocking Metadata
-│   │   ├── repositories/            # Layer 3: Database Data Access Objects (DAO)
-│   │   │   ├── user_repository.py   # User table CRUD queries
-│   │   │   ├── video_repository.py  # Video table CRUD queries
-│   │   │   └── tracking_job_repository.py # TrackingJob status & progress updates
-│   │   ├── models/                  # Layer 4: Async SQLAlchemy Declarative ORM Models
-│   │   │   ├── user.py              # User entity
-│   │   │   ├── video.py             # Video metadata entity
-│   │   │   ├── tracking_job.py      # Tracking job lifecycle entity (QUEUED/PROCESSING/etc)
-│   │   │   ├── track_result.py      # Result statistics & file path entity
-│   │   │   └── mot17_evaluation.py  # CLEAR-MOT benchmark evaluation metrics entity
-│   │   ├── db/                      # Database Connection Engine
-│   │   │   └── database.py          # Connection pool, SQLite fallback, AsyncSession factory
-│   │   ├── core/                    # Security & Configuration Settings
-│   │   │   ├── config.py            # Pydantic Settings configuration manager
-│   │   │   └── security.py          # Bcrypt password hashing & JWT token handling
-│   │   ├── ml/                      # Backend ML Adapter Bridge (Week 2 & 3)
-│   │   │   ├── detector.py          # YOLOv8 Object Detector backend adapter
-│   │   │   ├── data_loader.py       # Generator-based Video & MOT17 frame stream loaders
-│   │   │   ├── kalman.py            # 8-state Kalman Filter motion estimator
-│   │   │   └── tracker.py           # Track lifecycle state machine (Tentative -> Confirmed -> Deleted)
-│   │   └── main.py                  # FastAPI Application Factory & Middleware setup
-│   └── tests/                       # Automated Test Suite
-│       ├── unit/                    # Unit Tests
-│       │   ├── test_detector.py     # BoundingBox math & detection filter tests
-│       │   ├── test_kalman.py       # Kalman Filter state vector & variance tests
-│       │   └── test_tracker_lifecycle.py # Track state transition & max_age purge tests
-│       └── integration/             # Integration & Concurrency Tests
-│           └── test_load_and_concurrency.py # SLA latency & throughput test suite
-├── frontend/                        # Frontend React Single Page Application (SPA)
-│   ├── src/
-│   │   ├── components/              # Shared UI Components (Navbar.jsx)
-│   │   ├── pages/                   # Page Views (Home, Login, UploadTrack, ResultsViewer, Benchmark, Dashboard)
-│   │   ├── App.jsx                  # Main Client Router & Layout Component
-│   │   └── index.css                # Dark Mode Glassmorphism Design System
-│   ├── package.json                 # Node dependencies & Vite build config
-│   └── vite.config.js               # Vite bundler configuration
-├── ml/                              # Standalone ML Module (100% DB/Redis Free)
-│   ├── detectors/                   # Strategy Pattern Detection Backends
-│   │   ├── base.py                  # BaseDetector Abstract Base Class (ABC)
-│   │   └── yolo_detector.py         # YOLOv8 implementation wrapping Ultralytics
-│   ├── tracker/                     # DeepSORT Core Algorithm Implementation
-│   │   ├── kalman_filter.py         # 8-dim state vector Kalman Filter
-│   │   ├── reid_feature_extractor.py# PyTorch CNN L2-normalized appearance embeddings
-│   │   ├── matching.py              # Cosine/IoU matrices & Hungarian matching cascade
-│   │   └── deep_sort.py             # DeepSortTracker coordinator
-│   ├── evaluation/                  # MOT17 Evaluation Protocol
-│   │   └── mot_evaluator.py         # py-motmetrics wrapper (MOTA, IDF1, IDSW)
-│   ├── training/                    # Appearance Model Fine-Tuning
-│   │   ├── dataset.py               # MOT17 pedestrian crop PyTorch dataset loader
-│   │   └── train_reid.py            # Re-ID embedding PyTorch training script
-│   ├── utils/                       # OpenCV Video I/O & Bounding Box Visualizer
-│   │   ├── video_io.py              # OpenCV VideoReader & VideoWriter helpers
-│   │   └── draw.py                  # Frame annotator & MOT format text file exporter
-│   ├── cli.py                       # Command-Line Interface (`python -m ml`)
-│   ├── pipeline.py                  # TrackingPipeline coordinator with progress callback
-│   ├── pyproject.toml               # Standalone package setup (`mot-ml`)
-│   └── types.py                     # Core Dataclasses (BoundingBox, Detection, TrackOutput)
-├── data/                            # File Storage (Uploads, Outputs, Results, MOT17)
-├── weights/                         # Neural Network Weight Files (yolov8m.pt, reid_fine_tuned.pth)
-├── requirements.txt                 # Root Python dependencies
-├── .env.example                     # Environment configuration template
-└── README.md                        # Master Project Documentation
+│   │   │   ├── auth_service.py      # Credential Validation & OAuth Flows
+│   │   │   ├── video_service.py     # File Validation, S3/Disk Storage, Metadata
+│   │   │   ├── job_service.py       # RQ Dispatch + Bounded Fair-Share Scheduler
+│   │   │   ├── job_artifact_service.py # Artifact Resolution & S3 Key Mapping
+│   │   │   ├── live_tracking_service.py # Latest-Frame-Wins Buffer & Shared Models
+│   │   │   ├── cctv_service.py      # RTSP/TCP Ingestion & MJPEG Frame Rendering
+│   │   │   ├── benchmark_service.py # CLEAR-MOT Evaluation Runner
+│   │   │   ├── storage_monitor_service.py # R2/S3 Quota & Alert Monitoring
+│   │   │   └── email_service.py     # Resend Transactional Emails
+│   │   ├── repositories/            # Layer 3: Async SQLAlchemy Data Access Objects
+│   │   ├── models/                  # Layer 4: ORM Models (User, Video, TrackingJob, TrackResult, MOT17Evaluation)
+│   │   ├── schemas/                 # Pydantic Request/Response Schemas
+│   │   ├── core/                    # Config, Security (JWT/bcrypt), L1/L2 Cache, Rate Limiter, S3 Storage
+│   │   ├── db/                      # Async PostgreSQL Pool + SQLite Fallback
+│   │   └── workers/
+│   │       └── tracking_worker.py   # Process-Isolated Tracking Worker & RQ Entrypoint
+│   └── tests/                       # Unit & Integration Test Suites
+├── frontend/                        # React 19 + Vite 8.3 SPA
+│   └── src/
+│       ├── api/                     # REST & WebSocket Client
+│       ├── components/              # Shared UI Components
+│       ├── pages/                   # Login, Dashboard, UploadVideo, TrackingViewer, History,
+│       │                            # LiveWebcamMOT, CCTVLiveTracking, MOT17Benchmark, Profile, Settings
+│       ├── App.jsx                  # Client Router & Layout
+│       └── index.css                # Dark Mode Liquid Glass Design System
+├── ml/                              # Standalone ML Package (Zero DB/Redis Dependencies)
+│   ├── detectors/                   # BaseDetector ABC & YOLOv8Detector
+│   ├── tracker/                     # Kalman Filter, ResNet-18 Re-ID, Matching Cascade, DeepSORT
+│   ├── evaluation/                  # MOT17 CLEAR-MOT Evaluator (motmetrics)
+│   ├── training/                    # MOT17 Dataset Loader & Re-ID Training Script
+│   ├── utils/                       # OpenCV Video I/O & MOT Frame/Text Exporters
+│   ├── pipeline.py                  # TrackingPipeline Coordinator
+│   └── cli.py                       # CLI Entrypoint (`python -m ml`)
+├── data/                            # Local Uploads, Annotated Outputs, Results, MOT17 Sequences
+├── weights/                         # Model Weights (yolov8m.pt, reid_fine_tuned.pth)
+├── docs/                            # Technical Architecture & Deployment Documentation
+├── Dockerfile                       # Container Build Configuration
+├── requirements.txt                 # Python Dependencies
+└── .env.example                     # Environment Configuration Template
 ```
 
 ---
 
-## 🚀 Environment Setup & Installation Guide
+## Environment Setup & Installation
 
 ### Prerequisites
-- **Python:** Version `3.10` or higher (Python `3.13` supported).
-- **Node.js:** Version `18.0` or higher.
-- **CUDA GPU (Optional):** NVIDIA GPU with CUDA support for accelerated PyTorch/YOLO inference. (CPU mode supported with fallback).
+- **Python:** `3.10+` (`3.13` supported)
+- **Node.js:** `18+`
+- **FFmpeg & OpenCV system libs:** Required for video/RTSP decoding
+- **CUDA GPU (Optional):** Recommended for accelerated PyTorch/YOLO inference (CPU fallback supported)
 
 ### 1. Backend & ML Setup
 
 ```bash
-# Clone or navigate to workspace directory
 cd "d:\Projects\Multi-Object Traking System"
 
-# Create Python Virtual Environment (recommended)
+# Create and activate virtual environment (Windows PowerShell)
 python -m venv venv
-
-# Activate Virtual Environment (Windows PowerShell)
 .\venv\Scripts\Activate.ps1
 
-# Install Root and Backend Dependencies
+# Install Python dependencies
 pip install -r requirements.txt
 ```
 
 ### 2. Environment Configuration (`.env`)
 
-Copy `.env.example` to `.env` in the project root:
+Copy `.env.example` to `.env` in the project root and configure your keys:
 
 ```bash
 cp .env.example .env
 ```
 
-Default configuration keys:
+Key configuration variables include:
+- **Security:** `SECRET_KEY`, `ALGORITHM="HS256"`, `ACCESS_TOKEN_EXPIRE_MINUTES=10080`
+- **Database & Redis:** `DATABASE_URL` (PostgreSQL asyncpg; auto-falls back to local SQLite `mot_db.db` in dev), `REDIS_URL`, `USE_RQ_WORKER=true`, `RQ_QUEUE_NAME="mot_tracking_jobs"`, `MAX_CONCURRENT_TRACKING_JOBS=2`
+- **Cloud Storage (Optional):** `STORAGE_BACKEND="s3"` with `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET_NAME` (Cloudflare R2 / AWS S3)
+- **Optional Integrations:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY`
 
-```env
-PROJECT_NAME="Multi-Object Tracking System API"
-API_V1_STR="/api/v1"
-SECRET_KEY="dev-secret-key-change-in-production-123456789"
-ALGORITHM="HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES=10080
+Start the FastAPI backend:
 
-# Database & Redis Settings
-DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost:5432/multi_object_tracking_db"
-REDIS_URL="redis://localhost:6379/0"
-
-# Path Configs
-UPLOAD_DIR="data/uploads"
-OUTPUT_DIR="data/outputs"
-RESULTS_DIR="data/results"
-MOT17_DIR="data/mot17"
-WEIGHTS_DIR="weights"
-
-# Model Weight Paths
-YOLO_MODEL_PATH="weights/yolov8m.pt"
-REID_BASE_WEIGHTS_PATH="weights/reid_base.pth"
-REID_FINETUNED_WEIGHTS_PATH="weights/reid_fine_tuned.pth"
+```bash
+uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-*Note: If PostgreSQL is not running locally during development, the system automatically falls back to an async in-memory SQLite database (`sqlite+aiosqlite://`).*
+*(Optional) Start a dedicated RQ worker when Redis is running:*
+
+```bash
+rq worker mot_tracking_jobs
+```
 
 ### 3. Frontend Setup
 
@@ -190,15 +172,15 @@ npm install
 npm run dev
 ```
 
-The React frontend web application will start at `http://localhost:5173`.
+The React application will start at `http://localhost:5173`.
 
 ---
 
-## ⚡ Standalone ML CLI Guide (`ml/`)
+## Standalone ML CLI Guide (`ml/`)
 
-The `ml/` engine operates as a **pure Python module** with **zero dependency on PostgreSQL, Redis, or FastAPI**. You can run, test, and debug tracking jobs directly from the terminal.
+The `ml/` engine operates as a **pure Python package** with zero dependency on PostgreSQL, Redis, or FastAPI.
 
-### 1. Run Object Tracking on a Video File
+### 1. Track Objects in a Video File
 
 ```bash
 python -m ml track \
@@ -218,7 +200,7 @@ python -m ml train-reid \
   --batch-size 32
 ```
 
-### 3. Evaluate Performance on MOT17 Sequence
+### 3. Evaluate on MOT17 Sequence
 
 ```bash
 python -m ml evaluate \
@@ -229,82 +211,51 @@ python -m ml evaluate \
 
 ---
 
-## ⚡ Scalability Architecture & Production Blueprint
+## MOT17 Benchmark Results
 
-For the comprehensive technical specification, multi-pod scaling strategy, and feature roadmap, see the [Production Architecture & Scaling Blueprint](file:///d:/Projects/Multi-Object%20Traking%20System/docs/production_architecture_and_scaling_blueprint.md).
+Evaluated via `motmetrics` (`data/results/benchmark_evaluations.json`):
 
-The application is engineered to handle **10,000+ concurrent user connections** and **100+ concurrent CCTV feeds** without database bottlenecks or UI latency degradation:
-
-1. **Multi-Tier Distributed Caching (L1 / L2 / L3):**
-   - **L1 Process-Level Memory (`cachetools.TTLCache`):** Caches authenticated user profiles, permission scopes, and model catalogs in RAM (~0.001ms read). Eliminates 95%+ of repetitive database queries.
-   - **L2 Distributed Cache (Redis Cluster):** Real-time CCTV metrics (`cctv:{cam_id}:metrics`) with 3s TTL, historical track coordinates (`cctv:{cam_id}:track_history`) in Redis Sorted Sets (last 100 entries) for instant replay scrubbing, and atomic job progress keys (`SET job:{id}:progress <pct>`).
-   - **L3 Edge CDN & HTTP 206 Byte-Range Seeking:** Video endpoints support RFC 7233 byte-range seeking (`Range: bytes=start-end`) with `Cache-Control: public, max-age=86400, s-maxage=604800` headers for global edge CDN distribution.
-   - **Write-Through & Pub/Sub Invalidation:** Writes immediately update PostgreSQL, delete Redis keys, and broadcast on Redis Pub/Sub (`cache:invalidate:users`) to purge L1 RAM across all API pods simultaneously.
-2. **Enterprise Rate Limiting & Abuse Prevention:**
-   - Sliding Window Counter Algorithm using Redis Sorted Sets (`ZADD`, `ZREMRANGEBYSCORE`, `ZCARD`) with seamless thread-safe in-memory fallback.
-   - Enforces 5 req/min on authentication, 3 req/15 min on password resets, concurrent live stream leases (Max 2 Free, 10 Pro), and 120 req/min on read APIs, injecting RFC headers (`X-RateLimit-*`, `Retry-After`).
-3. **Non-Blocking Async Web Tier:**
-   FastAPI endpoints use async SQLAlchemy (`asyncpg`) and execute non-blocking disk I/O. OpenCV video header reads run off-thread via `asyncio.to_thread()`, preserving sub-2ms API response latencies (>1,100 RPS).
-4. **Process-Isolated ML Compute Workers:**
-   Neural network inference runs in decoupled OS subprocesses (`tracking_worker.py`). The web server never imports PyTorch or CUDA directly, guaranteeing zero-downtime crash isolation.
+| Sequence | MOTA | IDF1 | ID Switches | Precision | Recall | Mostly Tracked | Mostly Lost |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `MOT17-02-FRCNN` | 1.0000 | 1.0000 | 0 | 1.0000 | 1.0000 | 3 | 0 |
+| `MOT17-04-FRCNN` | 0.9625 | 0.8750 | 1 | 0.9875 | 0.9875 | 4 | 0 |
 
 ---
 
-## 🧪 Running Automated Tests
+## Resilience, Caching & Concurrency Design
 
-### 1. Multi-Tier Caching & Scalability Tests
+1. **Multi-Tier Caching & Graceful Redis Fallback (`backend/app/core/cache.py`):**
+   - **L1 (`cachetools.TTLCache`, 30s TTL):** Sub-millisecond process-local reads for user profiles, models, and system metadata.
+   - **L2 (Redis):** Distributed Hashes (`cctv:{cam_id}:metrics`), Sorted Sets (`cctv:{cam_id}:track_history`), and Pub/Sub cross-pod cache invalidation.
+   - **Automatic Fallback:** If Redis is unreachable, `CacheManager` backs off for 10 seconds and switches to thread-safe in-memory structures.
+2. **Sliding-Window Rate Limiting (`backend/app/core/rate_limit.py`):**
+   - Uses Redis Sorted Sets (`ZADD`, `ZREMRANGEBYSCORE`, `ZCARD`) with an automatic `_MemorySlidingWindow` fallback. Enforces API rate limits and per-user concurrent live stream slots.
+3. **Fair-Share Job Scheduling (`backend/app/services/job_service.py`):**
+   - Dispatches offline jobs to Redis/RQ when a live worker is listening; otherwise routes through `_FairShareJobScheduler`, which round-robins across active `user_id`s (with FIFO ordering per user) and caps simultaneous OS subprocesses at `MAX_CONCURRENT_TRACKING_JOBS`.
+4. **Zero-Lag Live Streaming (`live_tracking_service.py`, `cctv_service.py`):**
+   - Uses a size-1 **Latest-Frame-Wins** buffer to drop unconsumed stale frames instead of accumulating processing lag, while sharing singleton YOLOv8 + ResNet-18 weights across independent per-session `DeepSortTracker` instances.
+
+---
+
+## Running Automated Tests
 
 ```bash
-# Run Multi-Tier Caching Strategy Suite (L1 TTLCache, L2 Redis Hashes/ZSets, L3 Byte-Range)
-python -m pytest backend/tests/unit/test_multi_tier_cache.py -v
+# Backend unit & integration tests
+python -m pytest backend/tests/ -v
 
-# Run Enterprise Rate Limiter & Concurrency Lease Suite
-python -m pytest backend/tests/unit/test_rate_limiter.py -v
-
-# Run Single-Use Cryptographic Password Reset & Email Suite
-python -m pytest backend/tests/unit/test_password_reset.py -v
-```
-
-### 2. Computer Vision & Tracker Unit Tests
-
-```bash
-# Run YOLOv8 Detector Unit Tests
+# Individual ML & tracker unit tests
 python -m unittest backend/tests/unit/test_detector.py
-
-# Run Kalman Filter Unit Tests
 python -m unittest backend/tests/unit/test_kalman.py
-
-# Run Track Lifecycle State Machine Unit Tests
 python -m unittest backend/tests/unit/test_tracker_lifecycle.py
-```
 
-### 2. Integration & Concurrency Tests
-
-```bash
-python -m unittest backend/tests/integration/test_load_and_concurrency.py
-```
-
-### 3. Frontend Production Build Verification
-
-```bash
+# Frontend production build verification
 cd frontend
 npm run build
 ```
 
 ---
 
-## 📜 Key Engineering Decisions & Assumptions
-
-1. **Strategy Pattern for Object Detector:**
-   The detector interface is hidden behind `BaseDetector` ABC so other model architectures (e.g. YOLOv8, DETR, fine-tuned weights) can be swapped seamlessly without modifying DeepSORT tracker code.
-2. **Two-Tier Progress Storage:**
-   Frame-level live progress is written to Redis every 10 frames, while durable checkpoints are committed to PostgreSQL every ~10%, balancing fast UI feedback with database write load.
-3. **MOT Text Output Standard:**
-   Per-frame detection results are written to disk in MOT Challenge format (`frame_idx, track_id, top, left, width, height, conf, -1, -1, -1`) rather than storing millions of bounding box coordinates in SQL tables.
-
----
-
-## ⚖️ Licenses & Attributions
+## Licenses & Attributions
 
 - **Ultralytics YOLOv8:** Used under the AGPL-3.0 License.
 - **MOT17 Benchmark:** Data subject to MOT Challenge terms of use.
