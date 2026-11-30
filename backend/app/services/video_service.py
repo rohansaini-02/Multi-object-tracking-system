@@ -111,7 +111,7 @@ class VideoService:
                 content_type=content_type or "video/mp4",
             )
 
-        object_key = f"uploads/{user_id}/{safe_filename}"
+        object_key = f"uploads/{safe_filename}"
         upload_url = storage.generate_presigned_put_url(
             object_key=object_key,
             content_type=content_type or "video/mp4",
@@ -133,11 +133,11 @@ class VideoService:
         """
         safe_filename, _ = _sanitize_video_filename(req.filename)
         object_key = parse_s3_key(req.object_key)
-        expected_prefix = f"uploads/{user_id}/"
-        if not object_key.startswith(expected_prefix):
+        expected_key = f"uploads/{safe_filename}"
+        if object_key != expected_key:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Object key does not belong to the authenticated user.",
+                detail="Invalid upload object key for the requested filename.",
             )
 
         storage = get_storage_backend()
@@ -199,7 +199,7 @@ class VideoService:
         storage = get_storage_backend()
 
         if storage.is_cloud:
-            object_key = f"uploads/{user_id}/{safe_filename}"
+            object_key = f"uploads/{safe_filename}"
             with tempfile.TemporaryDirectory(prefix="mot_upload_") as tmp_dir:
                 tmp_path = os.path.join(tmp_dir, safe_filename)
                 file_size = await self._stream_upload_to_path(file, tmp_path)
