@@ -281,18 +281,6 @@ Evaluated on local sequences (`data/results/benchmark_evaluations.json`):
 - **CPU Inference Throughput**: High-resolution 1080p multi-camera streams perform significantly faster with a CUDA GPU (`4-10x` speedup over CPU).
 - **MOT17 Local Subset**: Included MOT17 evaluation results reflect the local sequences stored in `data/mot17/`.
 
-## Production Deployment
-
-For production deployment (see [docs/TECH_STACK_AND_DEPLOYMENT_GUIDE.md](docs/TECH_STACK_AND_DEPLOYMENT_GUIDE.md)):
-
-- Replace `SECRET_KEY` with a strong 64-character random secret
-- Configure `BACKEND_CORS_ORIGINS` in `backend/app/main.py` for your production frontend domain
-- Use PostgreSQL 14+ and Redis 6+/7+
-- Set `STORAGE_BACKEND=s3` with Cloudflare R2 / AWS S3 and configure bucket CORS (`PUT`, `GET`)
-- Deploy the 514 KB `frontend/dist/` static bundle to a CDN (Vercel / Cloudflare Pages / Netlify)
-- Deploy the FastAPI backend + ML worker on a container/VM with at least 4–8 GB RAM (or NVIDIA GPU with 8+ GB VRAM)
-- Serve over HTTPS (`wss://` required for browser webcam `getUserMedia()`)
-
 ## License
 
 - **Ultralytics YOLOv8**: Used under the AGPL-3.0 License.
