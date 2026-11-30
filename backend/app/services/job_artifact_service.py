@@ -106,14 +106,15 @@ def build_processed_filename(source_filename: Optional[str], suffix: str = "_Pro
 def build_s3_artifact_keys(job_id: str, source_filename: Optional[str] = None) -> Dict[str, str]:
     """Build canonical S3/R2 object keys for tracking job outputs."""
     if source_filename:
-        video_name = build_processed_filename(source_filename, "_Processed", ".mp4")
-        mot_name = build_processed_filename(source_filename, "_Processed_mot", ".txt")
-    else:
-        video_name = f"{job_id}_annotated.mp4"
-        mot_name = f"{job_id}_mot.txt"
+        video_name = build_processed_filename(source_filename, ".processed", ".mp4")
+        mot_name = build_processed_filename(source_filename, ".processed_mot", ".txt")
+        return {
+            "annotated_video_key": f"{ARTIFACT_SUBDIR}/{video_name}",
+            "output_mot_key": f"{ARTIFACT_SUBDIR}/{mot_name}",
+        }
     return {
-        "annotated_video_key": f"{ARTIFACT_SUBDIR}/{job_id}/{video_name}",
-        "output_mot_key": f"{ARTIFACT_SUBDIR}/{job_id}/{mot_name}",
+        "annotated_video_key": f"{ARTIFACT_SUBDIR}/{job_id}_annotated.mp4",
+        "output_mot_key": f"{ARTIFACT_SUBDIR}/{job_id}_mot.txt",
     }
 
 
