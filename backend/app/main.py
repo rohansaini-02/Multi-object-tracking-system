@@ -15,6 +15,7 @@ from sqlalchemy import text
 from backend.app.api.auth import router as auth_router
 from backend.app.api.benchmark import router as benchmark_router
 from backend.app.api.cctv import router as cctv_router
+from backend.app.api.demo import router as demo_router
 from backend.app.api.health import router as health_router
 from backend.app.api.jobs import router as jobs_router
 from backend.app.api.live import router as live_router
@@ -138,13 +139,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Static file serving for video uploads & outputs
+# Ensure local upload directory exists; all video streaming goes through authenticated API routes
 os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads")
 
 # Include Routers
 app.include_router(health_router, prefix=settings.API_V1_STR)
 app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(demo_router, prefix=settings.API_V1_STR)
 app.include_router(video_router, prefix=settings.API_V1_STR)
 app.include_router(jobs_router, prefix=settings.API_V1_STR)
 app.include_router(benchmark_router, prefix=settings.API_V1_STR)
