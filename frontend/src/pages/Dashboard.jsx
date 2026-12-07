@@ -1,5 +1,13 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { getJobsApi, getVideosApi, getJobResultsApi, deleteJobApi } from '../api/client';
+import {
+  getJobsApi,
+  getVideosApi,
+  getJobResultsApi,
+  deleteJobApi,
+  getDemoJobsApi,
+  getDemoVideosApi,
+  getDemoJobResultsApi,
+} from '../api/client';
 import { formatRelativeTime } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
 import EditableVideoName from '../components/EditableVideoName';
@@ -95,7 +103,7 @@ export async function prefetchDashboardTelemetry() {
   }
 }
 
-export default function CommandCenter({ setActivePage, setSelectedJobId, onCloneJob }) {
+export default function CommandCenter({ setActivePage, setSelectedJobId, onCloneJob, isAuthenticated = true, onRequireAuth }) {
   const [jobs, setJobs] = useState(telemetryCache.jobs);
   const [videos, setVideos] = useState(telemetryCache.videos);
   const [jobStats, setJobStats] = useState(telemetryCache.jobStats);
@@ -111,14 +119,20 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
   const statsKeyRef = useRef({ ...telemetryCache.statsKeys });
 
   const loadTelemetry = useCallback(async () => {
-    const [jobPayload, videoPayload] = await Promise.all([getJobsApi(), getVideosApi()]);
+    const fetchJobs = isAuthenticated ? getJobsApi : getDemoJobsApi;
+    const fetchVideos = isAuthenticated ? getVideosApi : getDemoVideosApi;
+    const fetchJobResults = isAuthenticated ? getJobResultsApi : getDemoJobResultsApi;
+
+    const [jobPayload, videoPayload] = await Promise.all([fetchJobs(), fetchVideos()]);
 
     const jobList = Array.isArray(jobPayload) ? jobPayload : [];
     const videoList = Array.isArray(videoPayload) ? videoPayload : [];
 
-    telemetryCache.jobs = jobList;
-    telemetryCache.videos = videoList;
-    telemetryCache.hasLoaded = true;
+    if (isAuthenticated) {
+      telemetryCache.jobs = jobList;
+      telemetryCache.videos = videoList;
+      telemetryCache.hasLoaded = true;
+    }
 
     setJobs(jobList);
     setVideos(videoList);
@@ -133,7 +147,7 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
     if (pending.length > 0) {
       const results = await Promise.all(
         pending.map(async (job) => {
-          const payload = await getJobResultsApi(job.id);
+          const payload = await fetchJobResults(job.id);
           return [job.id, payload];
         })
       );
@@ -143,21 +157,27 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
         results.forEach(([jobId, payload]) => {
           if (payload) next[jobId] = payload;
         });
-        telemetryCache.jobStats = next;
+        if (isAuthenticated) {
+          telemetryCache.jobStats = next;
+        }
         return next;
       });
 
       pending.forEach((job) => {
         const key = `${job.id}:${job.status}`;
         statsKeyRef.current[job.id] = key;
-        telemetryCache.statsKeys[job.id] = key;
+        if (isAuthenticated) {
+          telemetryCache.statsKeys[job.id] = key;
+        }
       });
     }
 
-    persistCache(telemetryCache);
+    if (isAuthenticated) {
+      persistCache(telemetryCache);
+    }
     setIsLoading(false);
     setIsLive(true);
-  }, []);
+  }, [isAuthenticated]);
 
   // Initial load + live polling of the job queue.
   useEffect(() => {
@@ -166,12 +186,17 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
       if (active) await loadTelemetry();
     };
     poll();
+    if (!isAuthenticated) {
+      return () => {
+        active = false;
+      };
+    }
     const timer = setInterval(poll, 5000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [loadTelemetry]);
+  }, [isAuthenticated, loadTelemetry]);
 
   const videoNameById = useMemo(() => {
     const map = {};
@@ -225,6 +250,14 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
   };
 
   const handleCloneClick = (job) => {
+    if (!isAuthenticated) {
+      onRequireAuth?.(
+        'Shared sample demo runs cannot be cloned or re-run in guest mode. Log in or create an account to upload videos and run your own tracking jobs.',
+        'ingest',
+        'Demo Action Restricted'
+      );
+      return;
+    }
     if (onCloneJob) {
       onCloneJob({
         videoId: job.videoId,
@@ -241,6 +274,15 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
   };
 
   const handleDeleteConfirm = async () => {
+    if (!isAuthenticated) {
+      setDeleteTarget(null);
+      onRequireAuth?.(
+        'These are shared sample demo videos and cannot be modified or deleted. Log in or create an account to upload and manage your own tracking runs.',
+        'dashboard',
+        'Demo Data Is Read-Only'
+      );
+      return;
+    }
     if (!deleteTarget) return;
     setIsDeleting(true);
     setActionError(null);
@@ -283,6 +325,63 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
         }}
       />
       <div style={{ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', gap: '18px' }}>
+      {/* Demo Information Banner for Unauthenticated Visitors */}
+      {!isAuthenticated && (
+        <div
+          className="glass-card"
+          style={{
+            padding: '18px 20px',
+            borderRadius: '10px',
+            border: '1px solid var(--border-cyan)',
+            background: 'linear-gradient(135deg, rgba(0, 229, 255, 0.08) 0%, rgba(10, 14, 23, 0.85) 100%)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '20px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ flex: '1 1 480px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <span
+                className="font-mono"
+                style={{
+                  fontSize: '0.68rem',
+                  fontWeight: 700,
+                  letterSpacing: '0.08em',
+                  padding: '3px 8px',
+                  borderRadius: '4px',
+                  backgroundColor: 'var(--accent-cyan-bg)',
+                  border: '1px solid var(--border-cyan)',
+                  color: 'var(--accent-cyan)',
+                }}
+              >
+                DEMO DATA • NOT LIVE PROCESSING
+              </span>
+              <h2 style={{ fontSize: '1.08rem', fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>
+                Explore Our Video Analytics Demo
+              </h2>
+            </div>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.86rem', lineHeight: 1.55, margin: 0 }}>
+              You&apos;re viewing demo results generated from sample videos to showcase our video processing, real-time object detection, and object tracking capabilities. Explore the dashboard and processed video history without logging in.
+            </p>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.84rem', lineHeight: 1.5, margin: 0 }}>
+              Want to experience these features yourself? Log in to upload your own videos or access real-time webcam and CCTV monitoring.
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => setActivePage?.('login')}
+              className="btn btn-cyan"
+              style={{ padding: '9px 18px', fontSize: '0.85rem', whiteSpace: 'nowrap' }}
+            >
+              Log In
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Header Banner */}
       <div style={{
         display: 'flex',
@@ -538,7 +637,7 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
                   <td style={{ padding: '12px 14px', fontWeight: 500, color: 'var(--text-primary)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <EditableVideoName
-                        videoId={job.videoId}
+                        videoId={isAuthenticated ? job.videoId : null}
                         name={job.videoName}
                         onRenamed={(vidId, newName) =>
                           setVideos((prev) =>
@@ -605,7 +704,17 @@ export default function CommandCenter({ setActivePage, setSelectedJobId, onClone
                         <span>Clone</span>
                       </button>
                       <button
-                        onClick={() => setDeleteTarget(job)}
+                        onClick={() => {
+                          if (!isAuthenticated) {
+                            onRequireAuth?.(
+        'These are shared sample demo videos and cannot be modified or deleted. Log in or create an account to upload and manage your own tracking runs.',
+        'dashboard',
+        'Demo Data Is Read-Only'
+      );
+                            return;
+                          }
+                          setDeleteTarget(job);
+                        }}
                         className="btn btn-sm"
                         style={{
                           padding: '4px 8px',

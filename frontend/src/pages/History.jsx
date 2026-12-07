@@ -1,12 +1,20 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { getJobsApi, getVideosApi, getJobResultsApi, deleteJobApi } from '../api/client';
+import {
+  getJobsApi,
+  getVideosApi,
+  getJobResultsApi,
+  deleteJobApi,
+  getDemoJobsApi,
+  getDemoVideosApi,
+  getDemoJobResultsApi,
+} from '../api/client';
 import { formatDateTime } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
 import EditableVideoName from '../components/EditableVideoName';
 
 const STATUS_FILTERS = ['ALL', 'COMPLETED', 'PROCESSING', 'FAILED'];
 
-export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob }) {
+export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob, isAuthenticated = true, onRequireAuth }) {
   const [jobs, setJobs] = useState([]);
   const [videos, setVideos] = useState([]);
   const [jobStats, setJobStats] = useState({});
@@ -24,7 +32,11 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
   const loadHistory = useCallback(async (manual = false) => {
     if (manual) setIsRefreshing(true);
     try {
-      const [jobPayload, videoPayload] = await Promise.all([getJobsApi(), getVideosApi()]);
+      const fetchJobs = isAuthenticated ? getJobsApi : getDemoJobsApi;
+      const fetchVideos = isAuthenticated ? getVideosApi : getDemoVideosApi;
+      const fetchJobResults = isAuthenticated ? getJobResultsApi : getDemoJobResultsApi;
+
+      const [jobPayload, videoPayload] = await Promise.all([fetchJobs(), fetchVideos()]);
 
       const jobList = Array.isArray(jobPayload) ? jobPayload : [];
       const videoList = Array.isArray(videoPayload) ? videoPayload : [];
@@ -34,7 +46,7 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
 
       const results = await Promise.all(
         jobList.map(async (job) => {
-          const payload = await getJobResultsApi(job.id);
+          const payload = await fetchJobResults(job.id);
           return [job.id, payload];
         })
       );
@@ -50,7 +62,7 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     let active = true;
@@ -172,6 +184,14 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
   };
 
   const handleCloneClick = (item) => {
+    if (!isAuthenticated) {
+      onRequireAuth?.(
+        'Shared sample demo runs cannot be cloned or re-run in guest mode. Log in or create an account to upload videos and run your own tracking jobs.',
+        'ingest',
+        'Demo Action Restricted'
+      );
+      return;
+    }
     if (onCloneJob) {
       onCloneJob({
         videoId: item.videoId,
@@ -188,6 +208,15 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
   };
 
   const handleDeleteConfirm = async () => {
+    if (!isAuthenticated) {
+      setDeleteTarget(null);
+      onRequireAuth?.(
+        'These are shared sample demo videos and cannot be modified or deleted. Log in or create an account to upload and manage your own tracking runs.',
+        'history',
+        'Demo Data Is Read-Only'
+      );
+      return;
+    }
     if (!deleteTarget) return;
     setIsDeleting(true);
     setActionError(null);
@@ -462,7 +491,7 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
                   </td>
                   <td style={{ padding: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>
                     <EditableVideoName
-                      videoId={item.videoId}
+                      videoId={isAuthenticated ? item.videoId : null}
                       name={item.name}
                       onRenamed={(vidId, newName) =>
                         setVideos((prev) =>
@@ -538,7 +567,17 @@ export default function JobHistory({ setActivePage, setSelectedJobId, onCloneJob
                       </button>
                       <button
                         type="button"
-                        onClick={() => setDeleteTarget(item)}
+                        onClick={() => {
+                          if (!isAuthenticated) {
+                            onRequireAuth?.(
+        'These are shared sample demo videos and cannot be modified or deleted. Log in or create an account to upload and manage your own tracking runs.',
+        'history',
+        'Demo Data Is Read-Only'
+      );
+                            return;
+                          }
+                          setDeleteTarget(item);
+                        }}
                         className="btn btn-sm"
                         style={{
                           padding: '4px 8px',
