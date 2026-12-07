@@ -11,6 +11,12 @@ import {
   downloadJobArtifactApi,
   deleteJobApi,
   createJobApi,
+  getDemoJobApi,
+  getDemoJobResultsApi,
+  getDemoJobFramesApi,
+  getDemoJobsApi,
+  getDemoVideosApi,
+  downloadDemoJobArtifactApi,
 } from '../api/client';
 import { formatDateTime } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
@@ -31,7 +37,7 @@ const STATUS_BADGE = {
   FAILED: 'badge badge-failed',
 };
 
-export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, uploadedVideoUrl, onCloneJob, setActivePage }) {
+export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, uploadedVideoUrl, onCloneJob, setActivePage, isAuthenticated = true, onRequireAuth }) {
   /* ----------------------------- server state ---------------------------- */
   const [job, setJob] = useState(null);
   const [results, setResults] = useState(null);
@@ -78,7 +84,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
   /* ======================= job / artifact data loading ==================== */
 
   /* When the viewer is opened directly from the sidebar there is no explicit
-     job selection, so the most recent run of the account is resolved. */
+     job selection, so the most recent run (or demo run for guests) is resolved. */
   useEffect(() => {
     if (selectedJobId) {
       return undefined;
@@ -87,7 +93,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
     let cancelled = false;
 
     const resolveLatestJob = async () => {
-      const jobs = await getJobsApi();
+      const jobs = isAuthenticated ? await getJobsApi() : await getDemoJobsApi();
       if (cancelled || !Array.isArray(jobs) || jobs.length === 0) return;
       const latest = [...jobs].sort(
         (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -100,7 +106,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
     return () => {
       cancelled = true;
     };
-  }, [selectedJobId]);
+  }, [selectedJobId, isAuthenticated]);
 
   const jobId = selectedJobId || resolvedJobId;
 
@@ -115,8 +121,8 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
 
     const loadArtifacts = async () => {
       const [resultPayload, framePayload] = await Promise.all([
-        getJobResultsApi(jobId),
-        getJobFramesApi(jobId),
+        isAuthenticated ? getJobResultsApi(jobId) : getDemoJobResultsApi(jobId),
+        isAuthenticated ? getJobFramesApi(jobId) : getDemoJobFramesApi(jobId),
       ]);
       if (cancelled) return;
       if (resultPayload) setResults(resultPayload);
@@ -124,7 +130,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
     };
 
     const loadVideoMeta = async (jobPayload) => {
-      const videoPayload = await getVideosApi();
+      const videoPayload = isAuthenticated ? await getVideosApi() : await getDemoVideosApi();
       if (cancelled || !Array.isArray(videoPayload)) return;
       const match = videoPayload.find((video) => video.id === jobPayload?.video_id);
       if (match) setVideoMeta(match);
@@ -132,7 +138,7 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
 
     const poll = async () => {
       if (stopped || cancelled) return;
-      const jobPayload = await getJobApi(jobId);
+      const jobPayload = isAuthenticated ? await getJobApi(jobId) : await getDemoJobApi(jobId);
       if (cancelled) return;
 
       if (!jobPayload) {
@@ -170,9 +176,9 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
       cancelled = true;
       if (timer) clearInterval(timer);
     };
-  }, [jobId]);
+  }, [jobId, isAuthenticated]);
 
-  /* The source clip is only reachable through an authenticated endpoint, so it
+  /* The source clip is only reachable through an authenticated endpoint (or public demo endpoint for guests), so it
      is fetched as a blob and handed to the <video> element as an object URL. */
   useEffect(() => {
     if (!jobId) return undefined;
@@ -182,8 +188,11 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
 
     const loadSourceVideo = async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/jobs/${jobId}/source-video`, {
-          headers: authHeaders(),
+        const sourceEndpoint = isAuthenticated
+          ? `${API_BASE_URL}/jobs/${jobId}/source-video`
+          : `${API_BASE_URL}/demo/jobs/${jobId}/source-video`;
+        const res = await fetch(sourceEndpoint, {
+          headers: isAuthenticated ? authHeaders() : {},
         });
         if (!res.ok) return;
         const blob = await res.blob();
@@ -201,9 +210,17 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
       cancelled = true;
       if (objectUrl) window.URL.revokeObjectURL(objectUrl);
     };
-  }, [jobId]);
+  }, [jobId, isAuthenticated]);
 
   const handleDirectRetry = async () => {
+    if (!isAuthenticated) {
+      onRequireAuth?.(
+        'Shared sample demo runs cannot be cloned or re-run in guest mode. Log in or create an account to upload videos and run your own tracking jobs.',
+        'workspace',
+        'Demo Action Restricted'
+      );
+      return;
+    }
     const vId = job?.video_id || videoMeta?.id;
     if (!vId) {
       if (onCloneJob) {
@@ -259,8 +276,11 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
   /* ============================ derived values ============================ */
   const resolveMediaUrl = (url) => {
     if (!url) return null;
-    if (url.startsWith('http://') || url.startsWith('https://')) return url;
-    return `${BACKEND_BASE_URL}${url}`;
+    const normalized = !isAuthenticated && url.startsWith('/api/v1/jobs/')
+      ? url.replace('/api/v1/jobs/', '/api/v1/demo/jobs/')
+      : url;
+    if (normalized.startsWith('http://') || normalized.startsWith('https://')) return normalized;
+    return `${BACKEND_BASE_URL}${normalized}`;
   };
 
   // Prioritize direct Cloudflare R2 pre-signed URL or static mount URL for zero-lag HTTP 206 seeking
@@ -706,7 +726,11 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
     setDownloadState((prev) => ({ ...prev, [kind]: 'loading' }));
     setDownloadMessage(null);
     try {
-      await downloadJobArtifactApi(jobId, kind);
+      if (isAuthenticated) {
+        await downloadJobArtifactApi(jobId, kind);
+      } else {
+        await downloadDemoJobArtifactApi(jobId, kind);
+      }
       setDownloadState((prev) => ({ ...prev, [kind]: 'done' }));
       window.setTimeout(
         () => setDownloadState((prev) => ({ ...prev, [kind]: null })),
@@ -1865,7 +1889,17 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
                   color: 'var(--accent-rose)',
                 }}
                 title="Delete this tracking run and its files"
-                onClick={() => setShowDeleteConfirm(true)}
+                onClick={() => {
+                  if (!isAuthenticated) {
+                    onRequireAuth?.(
+                      'These are shared sample demo videos and cannot be modified or deleted. Log in or create an account to upload and manage your own tracking runs.',
+                      'workspace',
+                      'Demo Data Is Read-Only'
+                    );
+                    return;
+                  }
+                  setShowDeleteConfirm(true);
+                }}
               >
                 <span>Delete Run</span>
               </button>
@@ -2043,6 +2077,15 @@ export default function DetectionWorkspace({ selectedJobId, setSelectedJobId, up
         isLoading={isDeleting}
         onCancel={() => setShowDeleteConfirm(false)}
         onConfirm={async () => {
+          if (!isAuthenticated) {
+            setShowDeleteConfirm(false);
+            onRequireAuth?.(
+              'These are shared sample demo videos and cannot be modified or deleted. Log in or create an account to upload and manage your own tracking runs.',
+              'workspace',
+              'Demo Data Is Read-Only'
+            );
+            return;
+          }
           if (!job) return;
           setIsDeleting(true);
           try {
