@@ -26,6 +26,7 @@ from backend.app.core.config import settings
 from backend.app.core.rate_limit import RateLimitMiddleware, rate_limiter
 from backend.app.db import database
 from backend.app.db.database import Base
+from backend.app.services.demo_seed import ensure_demo_records_seeded
 from backend.app.services.job_service import recover_orphaned_jobs
 import backend.app.models as _models  # noqa: F401
 
@@ -92,6 +93,12 @@ async def lifespan(app: FastAPI):
             )
     except Exception as exc:
         logger.warning("[JOB RECOVERY] Could not reconcile orphaned jobs: %s", exc)
+
+    try:
+        async with database.AsyncSessionLocal() as seed_session:
+            await ensure_demo_records_seeded(seed_session)
+    except Exception as exc:
+        logger.warning("[DEMO SEED] Could not seed public demo records: %s", exc)
 
     # Start Redis Pub/Sub cache invalidation listener for cross-pod synchronization
     try:

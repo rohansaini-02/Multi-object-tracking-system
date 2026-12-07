@@ -27,6 +27,7 @@ from backend.app.repositories.track_result_repository import TrackResultReposito
 from backend.app.repositories.video_repository import VideoRepository
 from backend.app.schemas.tracking_job import JobResponse, JobResultsResponse
 from backend.app.schemas.video import VideoResponse
+from backend.app.services.demo_seed import ensure_demo_records_seeded
 from backend.app.services.job_artifact_service import parse_mot_frames
 from backend.app.services.job_service import JobService
 
@@ -53,6 +54,7 @@ def _build_service(session: AsyncSession) -> JobService:
 
 async def _get_demo_job_or_404(job_id: str, session: AsyncSession) -> TrackingJob:
     """Return the TrackingJob only if it belongs to one of the curated demo videos."""
+    await ensure_demo_records_seeded(session)
     result = await session.execute(
         select(TrackingJob).where(
             TrackingJob.id == job_id,
@@ -73,6 +75,7 @@ async def list_demo_videos(
     session: AsyncSession = Depends(get_db_session),
 ) -> List[VideoResponse]:
     """Return metadata for the 3 public demo videos."""
+    await ensure_demo_records_seeded(session)
     result = await session.execute(
         select(Video)
         .where(Video.id.in_(DEMO_VIDEO_IDS))
@@ -87,6 +90,7 @@ async def list_demo_jobs(
     session: AsyncSession = Depends(get_db_session),
 ) -> List[JobResponse]:
     """Return the latest tracking job for each of the 3 public demo videos."""
+    await ensure_demo_records_seeded(session)
     result = await session.execute(
         select(TrackingJob)
         .where(TrackingJob.video_id.in_(DEMO_VIDEO_IDS))
