@@ -20,6 +20,7 @@ import {
   getStorageUsageApi,
 } from './api/client';
 import ConfirmModal from './components/ConfirmModal';
+import AuthPromptModal from './components/AuthPromptModal';
 
 
 export default function App() {
@@ -37,6 +38,8 @@ export default function App() {
   const [dismissedStorageWarning, setDismissedStorageWarning] = useState(false);
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [authPrompt, setAuthPrompt] = useState({ isOpen: false, title: '', message: '', redirectPage: null });
+  const [postLoginPage, setPostLoginPage] = useState(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const pageContentRef = useRef(null);
 
@@ -65,9 +68,18 @@ export default function App() {
   }, [user, activePage]);
 
   const handleCloneJob = useCallback((jobConfig) => {
+    if (!user) {
+      setAuthPrompt({
+        isOpen: true,
+        title: 'Demo Action Restricted',
+        message: 'Shared sample demo runs cannot be cloned or re-run in guest mode. Log in or create an account to upload videos and run your own tracking jobs.',
+        redirectPage: 'ingest',
+      });
+      return;
+    }
     setClonedConfig(jobConfig);
     setActivePage('ingest');
-  }, []);
+  }, [user]);
 
   // Restore the session from the persisted JWT on mount.
   useEffect(() => {
@@ -80,7 +92,7 @@ export default function App() {
         if (cancelled) return;
         setUser(null);
         setAuthNotice('');
-        setActivePage('login');
+        setActivePage('dashboard');
         setIsAuthResolved(true);
         return;
       }
@@ -140,7 +152,17 @@ export default function App() {
     prefetchDashboardTelemetry();
     setUser(profile);
     setAuthNotice('');
-    setActivePage('dashboard');
+    setActivePage(postLoginPage || 'dashboard');
+    setPostLoginPage(null);
+  }, [postLoginPage]);
+
+  const requireAuth = useCallback((message, redirectPage = null, title = 'Sign In Required') => {
+    setAuthPrompt({
+      isOpen: true,
+      title,
+      message: message || 'Please log in or create an account to use this feature.',
+      redirectPage,
+    });
   }, []);
 
   const handleLogout = useCallback(async () => {
@@ -153,7 +175,7 @@ export default function App() {
     setAuthNotice('');
     setStorageWarning(null);
     setDismissedStorageWarning(false);
-    setActivePage('login');
+    setActivePage('dashboard');
   }, []);
 
   const requestLogout = useCallback(() => {
@@ -173,13 +195,13 @@ export default function App() {
   const isAuthenticated = Boolean(user);
 
   const renderPage = () => {
-    // Gate every protected page behind an active session.
-    if (!isAuthenticated) {
+    // Only Profile and Settings are strictly gated behind authentication.
+    if (!isAuthenticated && (activePage === 'profile' || activePage === 'config' || activePage === 'settings')) {
       return (
         <Login
           setActivePage={setActivePage}
           onAuthenticated={handleAuthenticated}
-          notice={authNotice}
+          notice={authNotice || 'Please sign in to access your Profile and Settings.'}
         />
       );
     }
@@ -191,6 +213,8 @@ export default function App() {
             setActivePage={setActivePage}
             setSelectedJobId={setSelectedJobId}
             onCloneJob={handleCloneJob}
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={requireAuth}
           />
         );
       case 'ingest':
@@ -203,12 +227,24 @@ export default function App() {
             clonedConfig={clonedConfig}
             setClonedConfig={setClonedConfig}
             userPreferences={user?.preferences}
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={requireAuth}
           />
         );
       case 'live':
-        return <LiveWebcamMOT />;
+        return (
+          <LiveWebcamMOT
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={requireAuth}
+          />
+        );
       case 'cctv':
-        return <CCTVLiveTracking />;
+        return (
+          <CCTVLiveTracking
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={requireAuth}
+          />
+        );
       case 'workspace':
       case 'results':
         return (
@@ -218,16 +254,25 @@ export default function App() {
             uploadedVideoUrl={uploadedVideoUrl}
             onCloneJob={handleCloneJob}
             setActivePage={setActivePage}
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={requireAuth}
           />
         );
       case 'benchmark':
-        return <MOT17Benchmark />;
+        return (
+          <MOT17Benchmark
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={requireAuth}
+          />
+        );
       case 'history':
         return (
           <History
             setActivePage={setActivePage}
             setSelectedJobId={setSelectedJobId}
             onCloneJob={handleCloneJob}
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={requireAuth}
           />
         );
       case 'login':
@@ -384,7 +429,7 @@ export default function App() {
               </div>
             </div>
           )}
-          <div key={isAuthenticated ? activePage : 'login'} className="page-transition">
+          <div key={activePage} className="page-transition">
             {renderPage()}
           </div>
         </main>
@@ -400,6 +445,19 @@ export default function App() {
         isBusy={isLoggingOut}
         onConfirm={confirmLogout}
         onCancel={() => setIsLogoutConfirmOpen(false)}
+      />
+
+      <AuthPromptModal
+        isOpen={authPrompt.isOpen}
+        title={authPrompt.title}
+        message={authPrompt.message}
+        onLogin={() => {
+          const redirectTarget = authPrompt.redirectPage || activePage;
+          setAuthPrompt((prev) => ({ ...prev, isOpen: false }));
+          setPostLoginPage(redirectTarget === 'login' ? 'dashboard' : redirectTarget);
+          setActivePage('login');
+        }}
+        onCancel={() => setAuthPrompt((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>
   );

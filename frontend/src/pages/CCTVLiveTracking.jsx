@@ -65,7 +65,7 @@ const DEFAULT_CAMERAS = [
   },
 ];
 
-export default function CCTVWorkspace() {
+export default function CCTVWorkspace({ isAuthenticated = true, onRequireAuth } = {}) {
   // Navigation View State: 'matrix' (4-Camera Grid) vs 'focus' (Single Deep-Dive Inspector)
   const [viewMode, setViewMode] = useState('matrix');
   const [gridMode, setGridMode] = useState('3x3'); // '1x1' | '2x2' | '3x3'
@@ -182,6 +182,7 @@ export default function CCTVWorkspace() {
 
   // Poll cluster-wide camera status periodically (for Matrix tiles)
   const pollClusterStatus = useCallback(async () => {
+    if (!isAuthenticated) return;
     try {
       const data = await getAllCctvStatusApi();
       if (data && Array.isArray(data.cameras)) {
@@ -194,19 +195,20 @@ export default function CCTVWorkspace() {
     } catch (err) {
       console.warn('Cluster status poll failed:', err);
     }
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
+    if (!isAuthenticated) return undefined;
     pollClusterStatus();
     clusterPollTimerRef.current = setInterval(pollClusterStatus, 3000);
     return () => {
       if (clusterPollTimerRef.current) clearInterval(clusterPollTimerRef.current);
     };
-  }, [pollClusterStatus]);
+  }, [isAuthenticated, pollClusterStatus]);
 
   // Poll focused camera status continuously while streaming
   const pollStatus = useCallback(async () => {
-    if (!activeCamId) return;
+    if (!isAuthenticated || !activeCamId) return;
     const data = await getCctvStatusApi(activeCamId);
     if (data) {
       setStreamStatus(data.status || 'OFFLINE');
@@ -229,7 +231,7 @@ export default function CCTVWorkspace() {
       setIsStreaming(false);
       setStreamStatus('OFFLINE');
     }
-  }, [activeCamId]);
+  }, [activeCamId, isAuthenticated]);
 
   useEffect(() => {
     pollStatus();
@@ -267,6 +269,10 @@ export default function CCTVWorkspace() {
 
   // 2. Test Camera Connection
   const handleTestConnection = async () => {
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to test CCTV stream connections.', 'cctv');
+      return;
+    }
     const targetUrl = normalizeStreamUrl(streamUrl);
     setStreamUrl(targetUrl);
     if (!targetUrl) {
@@ -289,6 +295,10 @@ export default function CCTVWorkspace() {
 
   // 3. Start CCTV Stream
   const handleStartStream = async () => {
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to start CCTV streaming and monitoring.', 'cctv');
+      return;
+    }
     const targetUrl = normalizeStreamUrl(streamUrl);
     setStreamUrl(targetUrl);
     setActionError(null);
@@ -327,6 +337,10 @@ export default function CCTVWorkspace() {
 
   // Direct matrix-card start/stop handlers
   const handleStartCameraById = async (cam) => {
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to start CCTV camera monitoring.', 'cctv');
+      return;
+    }
     if (!cam?.id) return;
     const targetUrl = normalizeStreamUrl(cam.url);
     if (!targetUrl) {
@@ -453,6 +467,11 @@ export default function CCTVWorkspace() {
   // 8. Add New Camera
   const handleAddNewCameraSubmit = (e) => {
     e.preventDefault();
+    if (!isAuthenticated) {
+      setShowAddModal(false);
+      onRequireAuth?.('Please log in or create an account to add a new CCTV camera feed.', 'cctv');
+      return;
+    }
     if (cameras.length >= 6) {
       setActionError('Maximum limit of 6 concurrent CCTV camera slots reached.');
       setShowAddModal(false);
@@ -477,6 +496,11 @@ export default function CCTVWorkspace() {
   const [isRemovingCam, setIsRemovingCam] = useState(false);
 
   const handleConfirmRemoveCamera = async () => {
+    if (!isAuthenticated) {
+      setRemoveTarget(null);
+      onRequireAuth?.('Please log in or create an account to remove CCTV camera feeds.', 'cctv');
+      return;
+    }
     if (!removeTarget || cameras.length <= 1) return;
     setIsRemovingCam(true);
     try {
@@ -685,7 +709,13 @@ export default function CCTVWorkspace() {
               {/* Primary CTA */}
               <button
                 type="button"
-                onClick={() => setShowAddModal(true)}
+                onClick={() => {
+                  if (!isAuthenticated) {
+                    onRequireAuth?.('Please log in or create an account to add a new CCTV camera feed.', 'cctv');
+                    return;
+                  }
+                  setShowAddModal(true);
+                }}
                 className="btn btn-cyan"
                 style={{ padding: '8px 14px', fontSize: '0.84rem' }}
               >
@@ -1421,6 +1451,10 @@ export default function CCTVWorkspace() {
                           <button
                             type="button"
                             onClick={async () => {
+                              if (!isAuthenticated) {
+                                onRequireAuth?.('Please log in or create an account to start CCTV streaming and monitoring.', 'cctv');
+                                return;
+                              }
                               await handleStopStream();
                               setStreamUrl('sample');
                               setCamName('CCTV Simulation (Subclip)');

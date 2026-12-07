@@ -4,8 +4,8 @@ import {
   createJobApi,
   getVideosApi,
   deleteVideoApi,
+  authHeaders,
   API_BASE_URL,
-  BACKEND_BASE_URL,
 } from '../api/client';
 import { formatBytes } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
@@ -19,6 +19,8 @@ export default function UploadIngest({
   setUploadedVideoUrl,
   clonedConfig,
   userPreferences,
+  isAuthenticated = true,
+  onRequireAuth,
 }) {
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
@@ -52,18 +54,27 @@ export default function UploadIngest({
   const maxAge = 30;
   const nInit = 1;
 
-  // Helper to resolve the static streaming URL for a server video asset
-  const getServerVideoUrl = (record) => {
-    if (!record) return null;
-    if (record.file_path) {
-      const basename = record.file_path.split(/[\\/]/).pop();
-      return `${BACKEND_BASE_URL}/uploads/${basename}`;
+  // Helper to fetch an authenticated streaming preview blob URL for a server video asset
+  const loadAuthenticatedVideoPreview = async (record) => {
+    if (!record?.id) return null;
+    try {
+      const res = await fetch(`${API_BASE_URL}/videos/${record.id}/stream`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return URL.createObjectURL(blob);
+    } catch {
+      return null;
     }
-    return null;
   };
 
   // Fetch all user video assets from backend to populate library
   const refreshVideoLibrary = async () => {
+    if (!isAuthenticated) {
+      setVideoLibrary([]);
+      return [];
+    }
     try {
       const videos = await getVideosApi();
       if (Array.isArray(videos)) {
@@ -77,8 +88,12 @@ export default function UploadIngest({
   };
 
   useEffect(() => {
-    refreshVideoLibrary();
-  }, []);
+    if (isAuthenticated) {
+      refreshVideoLibrary();
+    } else {
+      setVideoLibrary([]);
+    }
+  }, [isAuthenticated]);
 
   // Automatically restore existing video record when navigating with clonedConfig
   useEffect(() => {
@@ -92,10 +107,12 @@ export default function UploadIngest({
         const match = videos.find((v) => v.id === clonedConfig.videoId);
         if (match && !cancelled) {
           setVideoRecord(match);
-          const url = getServerVideoUrl(match);
-          if (url) {
+          const url = await loadAuthenticatedVideoPreview(match);
+          if (url && !cancelled) {
             setPreviewUrl(url);
             if (setUploadedVideoUrl) setUploadedVideoUrl(url);
+          } else if (url) {
+            URL.revokeObjectURL(url);
           }
           if (clonedConfig.targetClasses) {
             setTargetClassPreset('surveillance');
@@ -146,6 +163,11 @@ export default function UploadIngest({
     // Reset native input so the user can re-select the same filename if needed
     e.target.value = '';
 
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to upload and process videos.', 'ingest');
+      return;
+    }
+
     setSelectedFile(file);
     setVideoRecord(null);
     setErrorMessage(null);
@@ -167,20 +189,20 @@ export default function UploadIngest({
     }
   };
 
-  const handleSelectFromLibrary = (video) => {
+  const handleSelectFromLibrary = async (video) => {
     if (previewUrl && previewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrl);
     }
     setSelectedFile(null);
     setVideoRecord(video);
-    const url = getServerVideoUrl(video);
+    setErrorMessage(null);
+    setSuccessNotice(null);
+    setShowLibrary(false);
+    const url = await loadAuthenticatedVideoPreview(video);
     if (url) {
       setPreviewUrl(url);
       if (setUploadedVideoUrl) setUploadedVideoUrl(url);
     }
-    setErrorMessage(null);
-    setSuccessNotice(null);
-    setShowLibrary(false);
   };
 
   const handleDeselect = () => {
@@ -195,6 +217,10 @@ export default function UploadIngest({
   };
 
   const confirmDeleteCurrent = () => {
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to manage uploaded videos.', 'ingest');
+      return;
+    }
     if (!videoRecord && !selectedFile) return;
     setVideoToDelete(videoRecord || { filename: selectedFile?.name });
     setShowDeleteModal(true);
@@ -202,6 +228,10 @@ export default function UploadIngest({
 
   const confirmDeleteSpecific = (video, e) => {
     if (e) e.stopPropagation();
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to manage uploaded videos.', 'ingest');
+      return;
+    }
     setVideoToDelete(video);
     setShowDeleteModal(true);
   };
@@ -246,6 +276,10 @@ export default function UploadIngest({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to upload videos and start tracking jobs.', 'ingest');
+      return;
+    }
     if (!videoRecord) return;
 
     setIsSubmitting(true);
@@ -513,7 +547,31 @@ export default function UploadIngest({
           )}
 
           {/* Drag & Drop Upload / Replace Zone */}
-          <label style={{
+          <label
+            onClick={(e) => {
+              if (!isAuthenticated) {
+                e.preventDefault();
+                onRequireAuth?.(
+                  'Log in or create an account to upload videos and run multi-object tracking.',
+                  'ingest',
+                  'Sign In Required'
+                );
+              }
+            }}
+            onDragOver={(e) => {
+              if (!isAuthenticated) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              if (!isAuthenticated) {
+                e.preventDefault();
+                onRequireAuth?.(
+                  'Log in or create an account to upload videos and run multi-object tracking.',
+                  'ingest',
+                  'Sign In Required'
+                );
+              }
+            }}
+            style={{
             border: '2px dashed var(--border-strong)',
             borderRadius: '8px',
             padding: '20px',
@@ -808,8 +866,19 @@ export default function UploadIngest({
 
           {/* Submit Button */}
           <button
-            onClick={handleSubmit}
-            disabled={isBusy || !videoRecord}
+            type="button"
+            onClick={(e) => {
+              if (!isAuthenticated) {
+                onRequireAuth?.(
+                  'Log in or create an account to upload videos and start tracking jobs.',
+                  'ingest',
+                  'Sign In Required'
+                );
+                return;
+              }
+              handleSubmit(e);
+            }}
+            disabled={isAuthenticated && (isBusy || !videoRecord)}
             className="btn btn-cyan"
             style={{
               width: '100%',

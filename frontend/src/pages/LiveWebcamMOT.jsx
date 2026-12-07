@@ -21,7 +21,7 @@ function getTrackColor(trackId) {
   return TRACK_COLORS[Math.abs(trackId) % TRACK_COLORS.length];
 }
 
-export default function LiveStreamWorkspace() {
+export default function LiveStreamWorkspace({ isAuthenticated = true, onRequireAuth } = {}) {
   // Streaming & Connection States
   const [isStreaming, setIsStreaming] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState('disconnected'); // disconnected | connecting | connected | error
@@ -73,10 +73,14 @@ export default function LiveStreamWorkspace() {
 
   // 1. Check backend live capability on mount
   useEffect(() => {
+    if (!isAuthenticated) {
+      setServerStatus(null);
+      return;
+    }
     getLiveStatusApi().then((status) => {
       setServerStatus(status);
     });
-  }, []);
+  }, [isAuthenticated]);
 
   // 2. Discover camera devices
   const refreshDevices = useCallback(async () => {
@@ -139,6 +143,10 @@ export default function LiveStreamWorkspace() {
 
   // 4. Start streaming & WebSocket communication
   const startStream = async () => {
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to start real-time webcam monitoring.', 'live');
+      return;
+    }
     setErrorMessage(null);
     setConnectionStatus('connecting');
 

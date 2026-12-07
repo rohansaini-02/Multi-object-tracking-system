@@ -8,7 +8,7 @@ import { formatPercent } from '../utils/format';
 import RateLimitToggle from '../components/RateLimitToggle';
 
 
-export default function MOT17Benchmark() {
+export default function MOT17Benchmark({ isAuthenticated = true, onRequireAuth } = {}) {
   const [sequencePayload, setSequencePayload] = useState(null);
   const [resultPayload, setResultPayload] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -18,6 +18,14 @@ export default function MOT17Benchmark() {
   const [isRunningAll, setIsRunningAll] = useState(false);
 
   const loadBenchmark = useCallback(async () => {
+    if (!isAuthenticated) {
+      setSequencePayload(null);
+      setResultPayload(null);
+      setLoadError(null);
+      setIsLoading(false);
+      return;
+    }
+
     const [sequences, results] = await Promise.all([
       getBenchmarkSequencesApi(),
       getBenchmarkResultsApi(),
@@ -32,7 +40,7 @@ export default function MOT17Benchmark() {
     if (sequences) setSequencePayload(sequences);
     if (results) setResultPayload(results);
     setIsLoading(false);
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     let active = true;
@@ -94,6 +102,10 @@ export default function MOT17Benchmark() {
   );
 
   const runEvaluation = async (sequence) => {
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to run MOT17 benchmark evaluations.', 'benchmark');
+      return;
+    }
     setRunningId(sequence.sequence_id);
     setRunMessage(null);
     try {
@@ -113,6 +125,10 @@ export default function MOT17Benchmark() {
   };
 
   const runAllEvaluations = async () => {
+    if (!isAuthenticated) {
+      onRequireAuth?.('Please log in or create an account to run MOT17 benchmark evaluations.', 'benchmark');
+      return;
+    }
     if (evaluable.length === 0) {
       setRunMessage('No sequence has both ground truth and a tracking results file on this server.');
       return;
