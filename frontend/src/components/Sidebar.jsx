@@ -11,17 +11,18 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout, isO
   ];
 
   // Identity is derived from the authenticated session when one is available.
-  const displayName = user?.full_name || user?.email || 'Guest Operator';
-  const displayEmail = user?.email || 'not signed in';
+  const isAuthenticated = Boolean(user);
+  const displayName = user?.full_name || user?.email || 'Guest Visitor';
+  const displayEmail = user?.email || 'Public Demo Mode';
   const initials = displayName
     .split(/[\s@._-]+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((part) => part[0].toUpperCase())
-    .join('') || 'GO';
+    .join('') || 'GV';
 
-  const handleLogoutClick = () => {
-    if (onLogout) {
+  const handleAuthActionClick = () => {
+    if (isAuthenticated && onLogout) {
       onLogout();
     } else if (setActivePage) {
       setActivePage('login');
@@ -256,13 +257,13 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout, isO
           </div>
         </div>
         <button
-          onClick={handleLogoutClick}
-          title="Sign Out"
+          onClick={handleAuthActionClick}
+          title={isAuthenticated ? 'Sign Out' : 'Sign In'}
           style={{
-            background: 'rgba(255, 255, 255, 0.04)',
-            border: '1px solid var(--border-subtle)',
+            background: isAuthenticated ? 'rgba(255, 255, 255, 0.04)' : 'var(--accent-cyan-bg)',
+            border: isAuthenticated ? '1px solid var(--border-subtle)' : '1px solid var(--border-cyan)',
             borderRadius: '6px',
-            color: 'var(--text-secondary)',
+            color: isAuthenticated ? 'var(--text-secondary)' : 'var(--accent-cyan)',
             cursor: 'pointer',
             fontSize: '0.72rem',
             fontWeight: 600,
@@ -270,7 +271,7 @@ export default function Sidebar({ activePage, setActivePage, user, onLogout, isO
             flexShrink: 0,
           }}
         >
-          Sign Out
+          {isAuthenticated ? 'Sign Out' : 'Sign In'}
         </button>
       </div>
     </aside>

@@ -65,6 +65,7 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TI
     ]);
     if (
       res.status === 401 &&
+      getToken() &&
       !url.includes('/auth/login') &&
       !url.includes('/auth/register') &&
       !url.includes('/auth/google')
@@ -459,6 +460,90 @@ export async function downloadJobArtifactApi(jobId, kind) {
   if (!res.ok) {
     throw new Error(
       await readError(res, 'Artifact is not available for this job yet.')
+    );
+  }
+
+  const blob = await res.blob();
+  const objectUrl = window.URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = `${jobId}_${kind === 'mot' ? 'mot.txt' : 'annotated.mp4'}`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.URL.revokeObjectURL(objectUrl);
+
+  return true;
+}
+
+/* ------------------------------------------------------------------ *
+ * Public Demo (unauthenticated read-only showcase)
+ * ------------------------------------------------------------------ */
+
+/** Fetch the 3 curated demo videos (public, no auth). */
+export async function getDemoVideosApi() {
+  try {
+    const res = await fetchWithTimeout(`${API_BASE_URL}/demo/videos`);
+    if (!res.ok) throw new Error('Failed to fetch demo videos.');
+    return await res.json();
+  } catch (err) {
+    console.warn('Unable to list demo videos:', err.message);
+    return null;
+  }
+}
+
+/** Fetch the 3 curated demo tracking jobs (public, no auth). */
+export async function getDemoJobsApi() {
+  try {
+    const res = await fetchWithTimeout(`${API_BASE_URL}/demo/jobs`);
+    if (!res.ok) throw new Error('Failed to fetch demo jobs.');
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch a single public demo tracking job by id. */
+export async function getDemoJobApi(jobId) {
+  try {
+    const res = await fetchWithTimeout(`${API_BASE_URL}/demo/jobs/${jobId}`);
+    if (!res.ok) throw new Error('Failed to fetch demo job.');
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch aggregated tracking statistics for a public demo job. */
+export async function getDemoJobResultsApi(jobId) {
+  try {
+    const res = await fetchWithTimeout(`${API_BASE_URL}/demo/jobs/${jobId}/results`);
+    if (!res.ok) throw new Error('Failed to fetch demo job results.');
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch per-frame bounding box overlay payload for a public demo job. */
+export async function getDemoJobFramesApi(jobId) {
+  try {
+    const res = await fetchWithTimeout(`${API_BASE_URL}/demo/jobs/${jobId}/frames`);
+    if (!res.ok) throw new Error('Failed to fetch demo frame data.');
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/** Download a public demo job artifact ('video' or 'mot'). */
+export async function downloadDemoJobArtifactApi(jobId, kind) {
+  const path = kind === 'mot' ? 'mot' : 'video';
+  const res = await fetch(`${API_BASE_URL}/demo/jobs/${jobId}/download/${path}`);
+
+  if (!res.ok) {
+    throw new Error(
+      await readError(res, 'Artifact is not available for this demo job yet.')
     );
   }
 

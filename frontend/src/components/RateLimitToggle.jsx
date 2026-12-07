@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getRateLimitsApi } from '../api/client';
+import { getRateLimitsApi, getToken } from '../api/client';
 
 // Standard enterprise rule metadata matching the backend rate limiting matrix
 const FALLBACK_RULES = {
@@ -74,6 +74,7 @@ export default function RateLimitToggle({ ruleId, customNotice, compact = false 
   const [rule, setRule] = useState(fallback);
 
   useEffect(() => {
+    if (!getToken()) return undefined;
     let cancelled = false;
     getRateLimitsApi().then((data) => {
       if (!cancelled && data?.rules) {
